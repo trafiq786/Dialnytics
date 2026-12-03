@@ -73,12 +73,6 @@ const input = document.getElementById('numberInput');
     let timerId = null;
     let logId = null;
     let ended = false;
-    // Local-presence fallback: if the carrier rejects a rotated CLI (503/403) before
-    // the call is answered, retry ONCE with the user's own assigned CLI so the call
-    // still connects. One-shot per call — see makeCall() and the 'failed' handler.
-    let lpFallbackCli = '';
-    let lpRetryNumber = '';
-    let lpTriedFallback = false;
     let lastState = '';
     let activeConfirmed = false;
     let answerHold = null;
@@ -459,26 +453,6 @@ function markEnded(reason) {
             });
         } catch (e) { return sdp; }
     }
-    // Returns true if it kicked off a fallback retry with the user's own CLI, so the
-    // 'failed' handler should NOT end the call. Only fires for carrier rejects (5xx/403)
-    // on an outbound local-presence attempt that was never answered. One-shot per call.
-    function lpTryFallback(shim, code, number) {
-        if (lpTriedFallback) return false;
-        if (!lpFallbackCli || lpRetryNumber !== number) return false;
-        if (activeCall !== shim) return false;
-        const retryable = (code >= 500 && code < 600) || code === 403;
-        if (!retryable) return false;
-        lpTriedFallback = true;
-        const fb = lpFallbackCli;
-        lpFallbackCli = ''; lpRetryNumber = '';
-        stopRingback();
-        try { if (ringLabelTimer) { clearTimeout(ringLabelTimer); ringLabelTimer = null; } } catch (e) {}
-        setStatus('Reconnecting with your main caller ID…');
-        ended = false;
-        activeCall = null;
-        setTimeout(() => { if (!ended) makeCall(fb); }, 150);
-        return true;
-    }
     function echoShim(session, number, incoming) {
         try { session.on('sdp', (e) => { if (e && e.type === 'offer' && e.sdp) e.sdp = preferG711(e.sdp); }); } catch (_) {}
         const shim = {
@@ -544,9 +518,6 @@ function markEnded(reason) {
         session.on('failed', (e) => {
             const code = (e && e.message && e.message.status_code) || 0;
             shim.cause = (e && e.cause) || '';
-            // Carrier rejected the rotated local-presence CLI before answer? Retry once
-            // with the user's own assigned CLI instead of ending the call.
-            if (!incoming && !shim._accepted && lpTryFallback(shim, code, number)) return;
             let label = code === 486 ? 'Busy' : (code === 603 ? 'Call declined' : 'Call ended');
             if (IS_ADMIN && (code || shim.cause)) label += ' — SIP ' + (code || '?') + (shim.cause ? ' ' + shim.cause : '');
             finish(label, code);
@@ -933,7 +904,7 @@ function markEnded(reason) {
         }
     }
 
-    async function makeCall(forceCli) {
+    async function makeCall() {
         let number = input.value.trim();
         if (!number) return setStatus('Enter a number', 'var(--danger)');
         // Country code is added from the user's own line (US line -> +1, UK line -> +44).
@@ -976,28 +947,16 @@ function markEnded(reason) {
         try {
             if (PROVIDER === 'echodial') {
                 const target = 'sip:' + number.replace(/\D/g, '') + '@' + echoDomain;
-                const ownCli = (FROM || '').replace(/\D/g, '');
-                let cli = ownCli;
+                let cli = (FROM || '').replace(/\D/g, '');
                 // Local presence: use an owned CLI that matches the destination area code.
                 // One fast lookup (the fallback stays the user's own number), so no real delay.
-                // On a retry (forceCli set) we skip the pool and use the given CLI.
-                if (forceCli) {
-                    cli = String(forceCli).replace(/\D/g, '');
-                } else if (LOCAL_PRESENCE) {
+                if (LOCAL_PRESENCE) {
                     try {
                         const pr = await fetch('/api/pick-cli?dest=' + encodeURIComponent(number.replace(/\D/g, '')), { cache: 'no-store' });
                         const pd = await pr.json();
                         if (pd && pd.cli) cli = String(pd.cli).replace(/\D/g, '');
                     } catch (e) { /* keep the user's own CLI on any hiccup */ }
                     if (ended) { placing = false; return; }
-                }
-                // Arm the one-shot fallback only when a rotated CLI actually differs from
-                // the user's own number. If the carrier rejects it (503/403) before answer,
-                // the 'failed' handler retries once with ownCli.
-                if (!forceCli && LOCAL_PRESENCE && cli && ownCli && cli !== ownCli) {
-                    lpRetryNumber = number; lpFallbackCli = ownCli; lpTriedFallback = false;
-                } else {
-                    lpRetryNumber = ''; lpFallbackCli = '';
                 }
                 const session = echoUA.call(target, {
                     mediaConstraints: { audio: true, video: false },
