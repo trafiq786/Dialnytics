@@ -1648,6 +1648,11 @@ def routing_page(request: Request):
                             WHERE COALESCE(provider,'telnyx')='echodial' AND role<>'admin' AND is_active
                             ORDER BY name""")
             users = cur.fetchall()
+            cur.execute("""SELECT COALESCE(provider,'telnyx') AS p, COUNT(*) AS n
+                             FROM public.dialnytics_users
+                            WHERE role<>'admin' AND is_active
+                            GROUP BY COALESCE(provider,'telnyx')""")
+            prov_counts = {r["p"]: r["n"] for r in cur.fetchall()}
     pname = {p["id"]: p["name"] for p in providers}
     counts = {}
     for u in users:
@@ -1659,44 +1664,80 @@ def routing_page(request: Request):
     opts = [{"id": "env", "name": "EchoDial (env default)", "n": counts.get(None, 0), "active": echodial_enabled()}]
     for p in providers:
         opts.append({"id": str(p["id"]), "name": p["name"], "n": counts.get(p["id"], 0), "active": bool(p["active"])})
+    # Main (non-SIP) providers so admins can move users to/from Twilio or Telnyx too.
+    opts.append({"id": "twilio", "name": "Twilio", "n": prov_counts.get("twilio", 0), "active": twilio_enabled()})
+    opts.append({"id": "telnyx", "name": "Telnyx", "n": prov_counts.get("telnyx", 0), "active": True})
     ctx = {"user": admin, "opts": opts, "rows": rows, "total": len(rows),
            "hybrid_on": sum(1 for r in rows if r["hybrid"]), "twilio_ready": twilio_enabled(),
            "msg": request.query_params.get("msg"), "err": request.query_params.get("err")}
     return templates.TemplateResponse(request=request, name="routing.html", context=ctx)
 
 
+def _switch_target(v):
+    """Form value -> (provider, sip_id). Handles SIP providers AND main providers.
+      'env'   -> ('echodial', None)   (env-default global SIP)
+      '<int>' -> ('echodial', <int>)  (a specific SIP provider)
+      'twilio'-> ('twilio', None)
+      'telnyx'-> ('telnyx', None)"""
+    v = (v or "").strip()
+    if v in ("twilio", "telnyx"):
+        return v, None
+    if v == "env":
+        return "echodial", None
+    if v.isdigit():
+        return "echodial", int(v)
+    raise HTTPException(422, "Bad provider selection")
+
+
 @app.post('/routing/switch-sip')
 def routing_switch_sip(request: Request, from_sip: str = Form(...), to_sip: str = Form(...)):
-    """Move EVERY active EchoDial user on one SIP provider to another, in one click.
-    Each user keeps their own number (CLI) and their Twilio inbound (hybrid) stays intact."""
+    """Move EVERY active user on one provider to another, in one click. Works across
+    SIP providers (EchoDial) AND main providers (Twilio / Telnyx). Each user keeps
+    their own number (CLI); Twilio inbound (hybrid) is re-synced for the new provider."""
     require_admin(request)
     from urllib.parse import quote
     if (from_sip or "").strip() == (to_sip or "").strip():
         return RedirectResponse('/routing?err=' + quote("Source and target are the same", safe=''), status_code=303)
-    from_id, _ = _sip_token(from_sip)
-    to_id, _ = _sip_token(to_sip)
-    if to_id is None and not echodial_enabled():
+    from_prov, from_id = _switch_target(from_sip)
+    to_prov, to_id = _switch_target(to_sip)
+    # Target readiness checks
+    if to_prov == "echodial" and to_id is None and not echodial_enabled():
         raise HTTPException(503, "EchoDial (env) is not configured on the server")
-    if to_id is not None:
+    if to_prov == "echodial" and to_id is not None:
         tp = sip_provider_get(to_id)
         if not tp:
             raise HTTPException(404, "Target SIP provider not found")
         if not tp.get("active"):
             return RedirectResponse('/routing?err=' + quote(
                 "Target provider is inactive — activate it in SIP Providers first", safe=''), status_code=303)
+    if to_prov == "twilio" and not twilio_enabled():
+        return RedirectResponse('/routing?err=' + quote(
+            "Twilio is not configured on the server (set TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN first)", safe=''), status_code=303)
+    # Build the FROM selector
+    if from_prov == "echodial":
+        where = "COALESCE(provider,'telnyx')='echodial' AND sip_provider_id IS NOT DISTINCT FROM %s"
+        where_params = (from_id,)
+    else:
+        where = "COALESCE(provider,'telnyx')=%s"
+        where_params = (from_prov,)
     with db_connect() as conn:
         with conn.cursor(row_factory=dict_row) as cur:
-            cur.execute("""SELECT id, phone_number FROM public.dialnytics_users
-                            WHERE COALESCE(provider,'telnyx')='echodial' AND role<>'admin' AND is_active
-                              AND sip_provider_id IS NOT DISTINCT FROM %s""", (from_id,))
+            cur.execute("SELECT id, phone_number FROM public.dialnytics_users "
+                        "WHERE role<>'admin' AND is_active AND " + where, where_params)
             rows = cur.fetchall()
-            cur.execute("""UPDATE public.dialnytics_users SET sip_provider_id=%s
-                            WHERE COALESCE(provider,'telnyx')='echodial' AND role<>'admin' AND is_active
-                              AND sip_provider_id IS NOT DISTINCT FROM %s""", (to_id, from_id))
+            if to_prov == "echodial":
+                cur.execute("UPDATE public.dialnytics_users SET provider='echodial', sip_provider_id=%s "
+                            "WHERE role<>'admin' AND is_active AND " + where, (to_id,) + where_params)
+            else:
+                cur.execute("UPDATE public.dialnytics_users SET provider=%s, sip_provider_id=NULL "
+                            "WHERE role<>'admin' AND is_active AND " + where, (to_prov,) + where_params)
     for r in rows:
-        _sync_twilio_inbound(r["id"], "echodial", r["phone_number"] or "")
+        num = r["phone_number"] or ""
+        if to_prov == "telnyx" and num:
+            _set_user_telnyx_account(r["id"], telnyx_number_accounts().get(num, "t1"))
+        _sync_twilio_inbound(r["id"], to_prov, num)
     refresh_users()
-    log.info("SIP switch: %d echodial users moved %s -> %s", len(rows), from_sip, to_sip)
+    log.info("Provider switch: %d users moved %s -> %s", len(rows), from_sip, to_sip)
     return RedirectResponse('/routing?msg=' + quote("Switched %d user(s) to the new provider" % len(rows), safe=''), status_code=303)
 
 

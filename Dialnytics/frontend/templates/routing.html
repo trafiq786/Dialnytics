@@ -46,7 +46,7 @@
 
 <div class="rt-grid">
   <section class="user-panel">
-    <div class="panel-title"><span class="panel-icon">🔀</span><div><h2>Switch provider</h2><p>Sab EchoDial users ek provider se doosre par</p></div></div>
+    <div class="panel-title"><span class="panel-icon">🔀</span><div><h2>Switch provider</h2><p>Sab users ek provider se doosre par (SIP, Twilio ya Telnyx)</p></div></div>
 
     <form method="post" action="/routing/switch-sip"
           onsubmit="return confirm('Move all users from the FROM provider to the TO provider? Unke dialer agli call par naye provider se register honge.')">
@@ -64,7 +64,7 @@
         </div>
       </div>
       <button class="rt-btn primary" type="submit" style="margin-top:12px">Switch all users</button>
-      <small style="display:block;margin-top:8px">Sirf active EchoDial users par asar — har user apna number (CLI) aur hybrid inbound barqarar rakhta hai. Telnyx/Twilio users ko haath nahi lagta.</small>
+      <small style="display:block;margin-top:8px">Sirf active users par asar — har user apna number (CLI) aur hybrid inbound barqarar rakhta hai. <b>To = Twilio</b> chunoge to sab users Twilio par chale jayenge (Twilio server par configured hona chahiye). To = SIP provider ke liye wo provider pehle active aur CLIs approved honi chahiye.</small>
     </form>
 
     <div class="rt-note"><b>Failover plan:</b> jab kisi provider ka masla ho — From = kharab provider, To = theek provider, "Switch all users". Users agli call par naye provider se register ho jayenge. Naya provider pehle <a href="/sip-providers" style="color:#2563eb">SIP Providers</a> mein add hona chahiye, aur us par in users ki CLIs approved honi chahiye.</div>
