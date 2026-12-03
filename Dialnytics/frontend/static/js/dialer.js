@@ -548,6 +548,8 @@ function markEnded(reason) {
             return;
         }
         try {
+            try { if (echoUA) { echoUA.stop(); } } catch (e) {}
+            echoUA = null;
             const c = await echoConfig();
             echoDomain = c.domain;
             const socket = new JsSIP.WebSocketInterface(c.wss);
@@ -585,6 +587,44 @@ function markEnded(reason) {
             setStatus(err.message || 'Line error', 'var(--danger)');
         }
     }
+
+    // ---- Keep the SIP line alive. A dead / half-open WebSocket (laptop sleep, an
+    // overnight idle, a network blip, or the switch restarting) used to leave the UI
+    // showing "Ready" while every call silently failed with no INVITE ever sent — the
+    // user had to refresh to fix it. Detect that and re-register automatically, and
+    // always re-register when the tab is brought back after being away.
+    function echoHealthy() {
+        try {
+            if (!echoUA) return false;
+            if (echoUA.isRegistered && !echoUA.isRegistered()) return false;
+            var tp = echoUA._transport;
+            var ws = tp && tp.socket && (tp.socket._ws || tp.socket.ws);
+            if (ws && ws.readyState !== 1) return false;   // socket not OPEN
+            return true;
+        } catch (e) { return false; }
+    }
+    let echoReviving = false;
+    async function reviveEcho() {
+        if (echoReviving || activeCall || incomingCall || !echoUA) return;  // only revive an existing SIP line, never mid-call
+        echoReviving = true;
+        try {
+            if (rtcStatus) { rtcStatus.textContent = 'Reconnecting...'; rtcStatus.style.color = ''; }
+            await bootEcho();   // bootEcho stops the old UA and registers a fresh one
+        } catch (e) {
+        } finally { echoReviving = false; }
+    }
+    // periodic watchdog: if the socket has dropped, bring the line back
+    setInterval(function () {
+        if (!echoReviving && !activeCall && !incomingCall && echoUA && !echoHealthy()) reviveEcho();
+    }, 20000);
+    // laptop wake / tab refocus: after being hidden a while, re-register to be safe
+    var echoHiddenAt = 0;
+    document.addEventListener('visibilitychange', function () {
+        if (document.hidden) { echoHiddenAt = Date.now(); return; }
+        var away = Date.now() - (echoHiddenAt || Date.now());
+        if (echoUA && !activeCall && !incomingCall && (away > 25000 || !echoHealthy())) reviveEcho();
+    });
+    window.addEventListener('online', function () { if (echoUA && !echoHealthy()) reviveEcho(); });
 
     // ---------- Twilio adapter: gives a Twilio Call the same shape the
     // dialer already uses for Telnyx calls (state, hangup, dtmf, mute...).
@@ -873,6 +913,12 @@ function markEnded(reason) {
         if (isEmergency(number)) return setStatus('Emergency and short numbers cannot be called', 'var(--danger)');
         if (!zoneAllowed(number)) return setStatus('Your line can only call ' + ZONE_TEXT, 'var(--danger)');
         if (!client) return setStatus('WebRTC is not ready', 'var(--danger)');
+        // If the SIP line is stale/dead, reconnect instead of silently failing (no INVITE).
+        if (PROVIDER === 'echodial' && !echoHealthy()) {
+            setStatus('Reconnecting the line… try the call again in a few seconds', 'var(--danger)');
+            reviveEcho();
+            return;
+        }
         ended = false;
         lastState = '';
         activeConfirmed = false;
