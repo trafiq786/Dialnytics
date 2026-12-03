@@ -17,7 +17,7 @@
     margin-bottom: 14px;
 }
 #inCallView .incall-number { font-size: 22px; font-weight: 700; letter-spacing: .4px; margin-bottom: 10px; }
-#inCallView .incall-timer { font-size: 17px; font-weight: 700; letter-spacing: 1px; margin: 0 0 16px; color: #22c55e; font-variant-numeric: tabular-nums; }
+#inCallView .incall-timer { font-size: 17px; font-weight: 700; letter-spacing: 1px; margin: 0 0 16px; color: #22c55e; font-variant-numeric: tabular-nums; text-align: center; }
 #inCallView .incall-timer small { display: block; color: var(--text-muted); font-size: 11.5px; font-weight: 500; letter-spacing: .3px; margin-top: 2px; }
 #inCallView .incall-grid {
     display: grid;
@@ -56,6 +56,11 @@
 #dialRail.in-call #rtcStatus { display: none; }
 #dialRail #inCallView .incall-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; max-width: 280px; }
 #dialRail #inCallView .incall-number, #dialRail #incomingView .incall-number { text-align: center; word-break: break-all; }
+/* 7 buttons in the 3-wide grid leave the last one (Call List) alone on its row:
+   span it full width and centre it so the row stays balanced. In the 4-wide
+   layout (fit-2 and up) the last row is already full, so reset it there. */
+#dialRail #inCallView .incall-grid > .incall-btn:last-child { grid-column: 1 / -1; justify-self: center; }
+#dialRail.fit-2 #inCallView .incall-grid > .incall-btn:last-child { grid-column: auto; justify-self: auto; }
 /* step 1: a little tighter */
 #dialRail.fit-1 .dial-pad { max-width: 236px; gap: 10px; margin-left: auto; margin-right: auto; margin-bottom: 14px; }
 #dialRail.fit-1 .your-number { margin-bottom: 8px; }
