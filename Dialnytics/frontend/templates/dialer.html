@@ -27,6 +27,13 @@
     grid-template-columns: repeat(3, 88px);
     gap: 16px 8px;
     margin-bottom: 16px;
+    justify-content: center;
+}
+/* 7 buttons in a 3-wide grid leave the last one (Call List) alone on its row.
+   Span it across the full width and centre it so the layout stays balanced. */
+#inCallView .incall-grid > .incall-btn:last-child {
+    grid-column: 1 / -1;
+    justify-self: center;
 }
 #inCallView .incall-btn {
     background: transparent; border: 0; color: var(--text-secondary);
