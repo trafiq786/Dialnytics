@@ -134,6 +134,11 @@
   });
   $('logClose').addEventListener('click', close);
   overlay.addEventListener('click', close);
+  // "Call back" dials from the rail (page-nav intercepts it, no page reload),
+  // so close this drawer first — otherwise it stays open over the live call.
+  $('dCall').addEventListener('click', () => {
+    if ($('dCall').getAttribute('aria-disabled') !== 'true') close();
+  });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && drawer.classList.contains('open')) close(); });
   $('dCopy').addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(current.number); toast('Number copied'); }
