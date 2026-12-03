@@ -178,7 +178,7 @@
   [typeSel, modeSel].forEach(el => el.addEventListener('change', syncForm));
   if (location.hash === '#reseller') { typeSel.value = 'reseller'; }
   syncForm();
-  form.addEventListener('submit', event => {
+  form.addEventListener('submit', async event => {
     const reseller = typeSel.value === 'reseller';
     const needsNumber = !reseller && modeSel.value === 'existing' && roleSel.value === 'agent';
     const manualVal = (!manualInput.disabled && manualInput.value.trim()) ? manualInput.value.trim() : '';
@@ -192,13 +192,13 @@
     if (selected.assigned_to.length && confirmedNumber !== selected.number) {
       event.preventDefault();
       const names = selected.assigned_to.map(u => u.last_name).join(', ');
-      if (sameCompany(selected) && window.confirm('Share ' + selected.number + ' with ' + names + '? Everyone with this number rings for incoming calls; the first one to answer gets the call. (Cancel = move the number instead)')) {
+      if (sameCompany(selected) && await window.dnConfirm('Share ' + selected.number + ' with ' + names + '? Everyone with this number rings for incoming calls; the first one to answer gets the call. (Cancel = move the number instead)', { okText: 'Share', title: 'Share Caller ID', danger: false })) {
         confirmedNumber = selected.number;
         shareInput.value = 'yes';
         form.requestSubmit();
         return;
       }
-      if (window.confirm('Caller ID ' + selected.number + ' is already assigned to ' + names + '. Transfer this number to the new user? The previous user will lose this Caller ID.')) {
+      if (await window.dnConfirm('Caller ID ' + selected.number + ' is already assigned to ' + names + '. Transfer this number to the new user? The previous user will lose this Caller ID.', { okText: 'Transfer', title: 'Transfer Caller ID' })) {
         confirmedNumber = selected.number;
         confirmation.value = 'yes';
         form.requestSubmit();

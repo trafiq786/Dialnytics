@@ -30,9 +30,9 @@
 {% block scripts %}
 <script>
 async function newCampaign() {
-    const name = prompt('Campaign name');
+    const name = await window.dnPrompt('Campaign name', '', { title: 'New campaign', placeholder: 'e.g. December outreach' });
     if (!name) return;
-    const numbers = prompt('Numbers, separated by commas');
+    const numbers = await window.dnPrompt('Numbers, separated by commas', '', { title: 'New campaign', placeholder: '+1..., +1...' });
     const res = await fetch('/api/campaigns', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({name, numbers: (numbers||'').split(',').map(s => s.trim()).filter(Boolean)})});
     if (!res.ok) { alert('Campaigns & Power Dialer is an add-on ($8 per user / month). Ask your admin to enable it.'); return; }
     location.reload();

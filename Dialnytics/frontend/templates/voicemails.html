@@ -46,7 +46,7 @@ function markHeard(audio) {
 }
 async function deleteVoicemail(btn) {
     const row = btn.closest('[data-id]');
-    if (!confirm('Delete this voicemail permanently?')) return;
+    if (!(await window.dnConfirm('Delete this voicemail permanently?', { okText: 'Delete' }))) return;
     const res = await fetch('/api/recordings/' + encodeURIComponent(row.dataset.id), {method: 'DELETE'});
     if (!res.ok) { alert('Could not delete voicemail'); return; }
     row.remove();

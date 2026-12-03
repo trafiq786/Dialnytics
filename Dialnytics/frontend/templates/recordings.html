@@ -37,7 +37,7 @@
 <script>
 async function deleteRecording(btn) {
     const row = btn.closest('[data-id]');
-    if (!confirm('Delete this recording permanently?')) return;
+    if (!(await window.dnConfirm('Delete this recording permanently?', { okText: 'Delete' }))) return;
     const res = await fetch('/api/recordings/' + encodeURIComponent(row.dataset.id), {method: 'DELETE'});
     if (!res.ok) { alert('Could not delete recording'); return; }
     row.remove();

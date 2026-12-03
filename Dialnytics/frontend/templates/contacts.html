@@ -32,9 +32,9 @@
 {% block scripts %}
 <script>
 async function addContact() {
-    const name = prompt('Name');
+    const name = await window.dnPrompt('Name', '', { title: 'New contact', placeholder: 'Contact name' });
     if (!name) return;
-    const number = prompt('Number, with country code (e.g. +447700900123)');
+    const number = await window.dnPrompt('Number, with country code (e.g. +447700900123)', '', { title: 'New contact', placeholder: '+44 7700 900123' });
     if (!number) return;
     const res = await fetch('/api/contacts', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({name, number})});
     if (!res.ok) {
@@ -47,7 +47,7 @@ async function addContact() {
 async function deleteContact(btn) {
     const row = btn.closest('.contact-row');
     const name = row.querySelector('strong').textContent;
-    if (!confirm('Delete contact "' + name + '"?')) return;
+    if (!(await window.dnConfirm('Delete contact "' + name + '"?', { okText: 'Delete' }))) return;
     const res = await fetch('/api/contacts/' + encodeURIComponent(row.dataset.id), {method: 'DELETE'});
     if (!res.ok) {
         const data = await res.json().catch(() => ({}));

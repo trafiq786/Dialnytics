@@ -149,12 +149,12 @@
     openThread(num);
   });
   $('smsSave').addEventListener('click', async () => {
-    const name = prompt('Contact name for ' + current); if (!name || !name.trim()) return;
+    const name = await window.dnPrompt('Contact name for ' + current, '', { title: 'Save contact', placeholder: 'Contact name' }); if (!name || !name.trim()) return;
     const r = await fetch('/api/contacts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name.trim(), number: current }) });
     if (r.ok) { currentName = name.trim(); $('smsName').textContent = currentName; $('smsNumber').textContent = current; $('smsAvatar').textContent = initials(currentName, current); $('smsSave').hidden = true; loadThreads(); }
   });
   $('smsDelete').addEventListener('click', async () => {
-    if (!confirm('Delete this whole conversation? This cannot be undone.')) return;
+    if (!(await window.dnConfirm('Delete this whole conversation? This cannot be undone.', { okText: 'Delete' }))) return;
     const r = await fetch('/api/sms/thread?number=' + encodeURIComponent(current), { method: 'DELETE' });
     if (r.ok) { $('smsBack').click(); $('smsThread').hidden = true; $('smsPlaceholder').hidden = false; loadThreads(); }
   });

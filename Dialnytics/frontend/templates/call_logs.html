@@ -140,7 +140,7 @@
     catch (err) { toast('Copy not allowed by the browser'); }
   });
   $('dSave').addEventListener('click', async () => {
-    const name = prompt('Contact name for ' + current.number, current.contact_name || '');
+    const name = await window.dnPrompt('Contact name for ' + current.number, current.contact_name || '', { title: 'Save contact', placeholder: 'Contact name' });
     if (!name || !name.trim()) return;
     const res = await fetch('/api/contacts', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: name.trim(), number: current.number }) });
@@ -150,7 +150,7 @@
     setTimeout(() => location.reload(), 700);
   });
   $('dDelete').addEventListener('click', async () => {
-    if (!confirm('Delete this call from your call log? This cannot be undone.')) return;
+    if (!(await window.dnConfirm('Delete this call from your call log? This cannot be undone.', { okText: 'Delete', title: 'Delete call' }))) return;
     const res = await fetch('/api/call-log/' + encodeURIComponent(current.id), { method: 'DELETE' });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) { toast(data.detail || 'Could not delete'); return; }
