@@ -4482,8 +4482,11 @@ async def twilio_voice(request: Request):
     if not call_allowed(user, to_number):
         return _twiml_response(_say("This number cannot be called from your line."), "<Hangup/>")
     # Agents with Live listening on place the call through a conference, so a
-    # supervisor can be coached in later. Everyone else keeps the direct dial.
-    if user.get("live_route"):
+    # supervisor can be coached in later. We only pay that cost (and the extra
+    # call leg) when the company actually has live listening switched on — there
+    # is no point conferencing a call nobody can listen to. Everyone else, and
+    # every company with live listening off, keeps the plain, reliable direct dial.
+    if user.get("live_route") and _account_live_listen(user.get("account_id")):
         conf = "dnc-" + uuid.uuid4().hex[:16]
         agent_sid = params.get("CallSid") or ""
         acct = tw_current()
