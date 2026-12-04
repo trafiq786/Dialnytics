@@ -702,6 +702,14 @@ function markEnded(reason) {
     }
 
     function onTwilioIncoming(tw) {
+        // Live-listen supervisor leg: the server dialed this browser into a
+        // conference to monitor an agent. Answer silently, don't ring.
+        const monFrom = (tw.parameters && tw.parameters.From) || '';
+        if (monitorExpect && Date.now() <= monitorExpect.until && !monitorCall &&
+            monitorDigits(monFrom) === monitorDigits(monitorExpect.from)) {
+            takeTwilioMonitor(tw, monFrom);
+            return;
+        }
         if (activeCall || incomingCall || heldCall || placing ||
             localStorage.getItem('dialnytics-dnd') === 'true') {
             try { tw.reject(); } catch (e) {}
@@ -2175,6 +2183,37 @@ function hangup() {
         monitorCall = call;
         monitorMuted = true;
         try { call.answer(); } catch (e) {}
+    }
+    // Twilio supervisor leg: a raw Twilio Call (not routed through the normal
+    // call-state machine). Wrap it just enough for DNMonitor and route audio.
+    function takeTwilioMonitor(tw, from) {
+        monitorExpect = null;
+        monitorMuted = true;
+        const shim = {
+            _twilio: true,
+            id: 'twmon-' + Math.random().toString(36).slice(2),
+            hangup() { try { tw.disconnect(); } catch (e) {} },
+            muteAudio() { try { tw.mute(true); } catch (e) {} },
+            unmuteAudio() { try { tw.mute(false); } catch (e) {} }
+        };
+        monitorCall = shim;
+        const end = () => {
+            if (monitorCall === shim) {
+                monitorCall = null;
+                document.dispatchEvent(new CustomEvent('dn-monitor', { detail: { state: 'ended' } }));
+            }
+        };
+        tw.on('accept', () => {
+            // The Twilio SDK plays the conference audio automatically; we only
+            // keep the supervisor's mic muted unless they Whisper or Join.
+            try { if (monitorMuted) tw.mute(true); } catch (e) {}
+            document.dispatchEvent(new CustomEvent('dn-monitor', { detail: { state: 'active' } }));
+        });
+        tw.on('disconnect', end);
+        tw.on('cancel', end);
+        tw.on('reject', end);
+        tw.on('error', end);
+        try { tw.accept(); } catch (e) {}
     }
     function onMonitorState(call, st) {
         if (callIsDead(call)) {

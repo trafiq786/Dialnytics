@@ -39,6 +39,7 @@ import call_transfer as ct  # noqa: E402  (agent transfer + advanced calling)
 from starlette.concurrency import run_in_threadpool  # noqa: E402
 import ring_group as rg  # noqa: E402  (shared numbers: ring every free member)
 import live_listen as ll  # noqa: E402  (supervisors listen / whisper / join live calls)
+import twilio_live as tll  # noqa: E402  (same, for Twilio lines via conference coaching)
 import website_orders as wo  # noqa: E402  (orders from the marketing website)
 import partners as pb  # noqa: E402  (white-label partners: wallet + seats)
 import announcements as an  # noqa: E402  (admin announcements: popup, banner, bell)
@@ -686,7 +687,7 @@ DO $$ BEGIN
     CREATE INDEX IF NOT EXISTS idx_pqi_lead ON public.power_queue_items(lead_id);
   END IF;
 END $$;
-""" + ct.SCHEMA_SQL + rg.SCHEMA_SQL + wo.SCHEMA_SQL + ll.SCHEMA_SQL + pb.SCHEMA_SQL + an.SCHEMA_SQL + ai.SCHEMA_SQL
+""" + ct.SCHEMA_SQL + rg.SCHEMA_SQL + wo.SCHEMA_SQL + ll.SCHEMA_SQL + tll.SCHEMA_SQL + pb.SCHEMA_SQL + an.SCHEMA_SQL + ai.SCHEMA_SQL
 
 def ensure_schema():
     """Idempotent additive migration (same SQL as SUPABASE_MIGRATION_07)."""
@@ -4080,6 +4081,14 @@ def _account_live_listen(account_id):
 
 ll.setup(account_live_listen=_account_live_listen)
 
+def _tw_rest(method, path, form, acct):
+    """Twilio REST call on a specific account, for the Twilio live-listen module."""
+    with tw_ctx(acct or "w1"):
+        return _twilio_request(method, path, form)
+
+tll.setup(db=db_connect, tw=_tw_rest, identity_for_user=vh.identity_for_user,
+          account_live_listen=_account_live_listen)
+
 def _can_live_team(user, account_id):
     if _is_admin(user):
         return True
@@ -4472,6 +4481,23 @@ async def twilio_voice(request: Request):
         return _twiml_response(_say("No caller ID is assigned to this account."), "<Hangup/>")
     if not call_allowed(user, to_number):
         return _twiml_response(_say("This number cannot be called from your line."), "<Hangup/>")
+    # Agents with Live listening on place the call through a conference, so a
+    # supervisor can be coached in later. Everyone else keeps the direct dial.
+    if user.get("live_route"):
+        conf = "dnc-" + uuid.uuid4().hex[:16]
+        agent_sid = params.get("CallSid") or ""
+        acct = tw_current()
+        try:
+            await run_in_threadpool(tll.open_call, user, conf, agent_sid, to_number,
+                                    user["phone_number"], acct)
+        except Exception:
+            log.exception("twilio live open_call failed")
+        cb = _tw_url("/twilio/conf")
+        return _twiml_response(
+            f'<Dial answerOnBridge="true" timeLimit="14400">'
+            f'<Conference startConferenceOnEnter="true" endConferenceOnExit="true" beep="false" '
+            f'statusCallback="{cb}" statusCallbackMethod="POST" '
+            f'statusCallbackEvent="start end join leave">{vh.xml_attr(conf)}</Conference></Dial>')
     return _twiml_response(
         f'<Dial callerId="{vh.xml_attr(user["phone_number"])}" answerOnBridge="true" timeLimit="14400">'
         f'<Number>{vh.xml_attr(to_number)}</Number></Dial>')
@@ -4479,6 +4505,20 @@ async def twilio_voice(request: Request):
 # ---- Shared Twilio numbers (ring every free member, first to answer wins)
 def _tw_url(path):
     return vh.xml_attr(PUBLIC_BASE_URL + path)
+
+@app.post("/twilio/conf")
+async def twilio_conf(request: Request):
+    """Conference status callback for live-route agent calls: dial the customer
+    in when the conference starts, and clean up when it ends."""
+    params = await _twilio_params(request)
+    event = (params.get("StatusCallbackEvent") or "").lower()
+    conf_sid = params.get("ConferenceSid") or ""
+    friendly = params.get("FriendlyName") or ""
+    if event == "conference-start" and conf_sid and friendly:
+        await run_in_threadpool(tll.conf_started, friendly, conf_sid)
+    elif event == "conference-end":
+        await run_in_threadpool(tll.conf_ended, conf_sid, friendly)
+    return Response("", media_type="application/xml")
 
 def _twilio_group_ring_twiml(gid, users, logs):
     parts = []
@@ -6390,9 +6430,21 @@ def _live_call(fn, *args):
     except ll.LiveError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc))
 
+def _mon_provider(mid):
+    try:
+        with db_connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT provider FROM public.live_monitors WHERE id=%s", (str(mid),))
+                row = cur.fetchone()
+        return (row.get("provider") if row else "") or "telnyx"
+    except Exception:
+        return "telnyx"
+
 @app.get("/api/live/{agent_id}")
 def live_details(agent_id: uuid.UUID, request: Request):
     viewer, agent = _live_viewer_agent(request, agent_id)
+    if (agent.get("provider") or "telnyx") == "twilio":
+        return JSONResponse(_live_call(tll.details, viewer, agent), headers={"Cache-Control": "no-store"})
     tx_use(agent.get("telnyx_account"))
     return JSONResponse(_live_call(ll.details, viewer, agent), headers={"Cache-Control": "no-store"})
 
@@ -6403,11 +6455,15 @@ async def live_listen_start(agent_id: uuid.UUID, request: Request):
         data = await request.json()
     except Exception:
         data = {}
+    mode = str(data.get("mode") or "listen")
+    if (agent.get("provider") or "telnyx") == "twilio":
+        def run_tw():
+            return _live_call(tll.start, viewer, agent, mode)
+        return await run_in_threadpool(run_tw)
     acct = agent.get("telnyx_account")             # the call lives on the agent's Telnyx account
     def run():
         with tx_ctx(acct):
-            return _live_call(ll.start, viewer, agent, str(data.get("mode") or "listen"))
-    from starlette.concurrency import run_in_threadpool
+            return _live_call(ll.start, viewer, agent, mode)
     return await run_in_threadpool(run)
 
 @app.get("/api/live/monitor/{mid}")
@@ -6415,7 +6471,8 @@ def live_monitor_status(mid: uuid.UUID, request: Request):
     viewer = get_current_user(request)
     if not viewer:
         raise HTTPException(status_code=401, detail="Unauthorized")
-    return JSONResponse(_live_call(ll.status, viewer, str(mid)), headers={"Cache-Control": "no-store"})
+    _mod = tll if _mon_provider(mid) == "twilio" else ll
+    return JSONResponse(_live_call(_mod.status, viewer, str(mid)), headers={"Cache-Control": "no-store"})
 
 @app.post("/api/live/monitor/{mid}/mode")
 async def live_monitor_mode(mid: uuid.UUID, request: Request):
@@ -6426,14 +6483,16 @@ async def live_monitor_mode(mid: uuid.UUID, request: Request):
         data = await request.json()
     except Exception:
         data = {}
-    return _live_call(ll.set_mode, viewer, str(mid), str(data.get("mode") or ""))
+    _mod = tll if _mon_provider(mid) == "twilio" else ll
+    return _live_call(_mod.set_mode, viewer, str(mid), str(data.get("mode") or ""))
 
 @app.post("/api/live/monitor/{mid}/stop")
 def live_monitor_stop(mid: uuid.UUID, request: Request):
     viewer = get_current_user(request)
     if not viewer:
         raise HTTPException(status_code=401, detail="Unauthorized")
-    return _live_call(ll.stop, viewer, str(mid))
+    _mod = tll if _mon_provider(mid) == "twilio" else ll
+    return _live_call(_mod.stop, viewer, str(mid))
 
 @app.post("/companies/{account_id}/live-listen")
 async def company_live_listen(account_id: uuid.UUID, request: Request):

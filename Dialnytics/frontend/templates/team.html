@@ -246,7 +246,7 @@
   async function ensureMonitor() {
     if (!window.DNMonitor) {
       if (!(window.TelnyxWebRTC && window.TelnyxWebRTC.TelnyxRTC)) await loadScript('https://unpkg.com/@telnyx/webrtc@2.22.15/lib/bundle.js');
-      await loadScript('/static/js/monitor-phone.js?v=1');
+      await loadScript('/static/js/monitor-phone.js?v=2');
     }
     if (window.DNMonitor && window.DNMonitor.prepare) await window.DNMonitor.prepare();
   }
