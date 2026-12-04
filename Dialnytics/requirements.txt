@@ -1,4 +1,12 @@
-fastapi>=0.115.0
+# FastAPI 0.116+ ships a built-in telemetry layer (fastapi/telemetry/_asgi.py)
+# that crashes on EVERY request with the OpenTelemetry that Render resolves:
+#   "get_logger() takes 1 positional argument but 3 were given".
+# The app is built/tested on the 0.115.x line, which has no telemetry module.
+# Keep this cap. Do not widen to >=0.116 unless you also pin matching
+# opentelemetry packages and test it. (starlette pinned to the range 0.115.x
+# needs; it is pure-Python so it is safe on Python 3.14.)
+fastapi>=0.115.0,<0.116.0
+starlette>=0.40.0,<0.42.0
 uvicorn[standard]>=0.32.0
 jinja2>=3.1.4
 python-multipart>=0.0.9
