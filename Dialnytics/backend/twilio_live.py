@@ -154,14 +154,23 @@ def conf_started(friendly, conf_sid):
         }, acct)
         cust_sid = (resp or {}).get("call_sid") or ""
     except Exception as exc:
-        log.warning("tw live: could not dial customer into %s: %s", conf_sid, getattr(exc, "detail", exc))
+        msg = str(getattr(exc, "detail", exc)).replace("\n", " ")[:220]
+        log.warning("tw live: could not dial customer into %s: %s", conf_sid, msg)
+        _set_customer_leg(conf_sid, "ERR:" + msg)   # surfaced in details() for debugging
         return
     if cust_sid:
+        _set_customer_leg(conf_sid, cust_sid)
+    PENDING.pop(friendly, None)
+
+
+def _set_customer_leg(conf_sid, value):
+    try:
         with D["db"]() as conn:
             with conn.cursor() as cur:
                 cur.execute("UPDATE public.live_legs SET customer_leg=%s WHERE conference_id=%s AND ended_at IS NULL",
-                            (cust_sid, conf_sid))
-    PENDING.pop(friendly, None)
+                            (value, conf_sid))
+    except Exception as exc:
+        log.warning("tw live: could not store customer_leg: %s", exc)
 
 
 def conf_ended(conf_sid, friendly=""):
@@ -202,6 +211,13 @@ def details(viewer, agent):
         return out
     if not str(leg.get("conference_id") or "").startswith("CF"):
         out["reason"] = "The call is still connecting"
+        return out
+    cl = str(leg.get("customer_leg") or "")
+    if cl.startswith("ERR:"):
+        out["reason"] = "Customer could not be dialed in: " + cl[4:]
+        return out
+    if cl.startswith("pending:"):
+        out["reason"] = "Connecting the customer…"
         return out
     out.update(number=leg["customer_number"] or "", seconds=int(leg["secs"] or 0),
                direction="outgoing", can_listen=True)
