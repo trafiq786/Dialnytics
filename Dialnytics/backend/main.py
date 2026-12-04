@@ -5352,7 +5352,10 @@ async def _toggle_switch(request, email, column, name):
             row = cur.fetchone()
     if not row:
         return fail("User not found")
-    if (row["provider"] or "telnyx") != "telnyx":
+    prov = row["provider"] or "telnyx"
+    # Live listening now works on Twilio too (via conference coaching). Advanced
+    # calling (transfer) is still Telnyx-only.
+    if prov != "telnyx" and not (column == "live_route" and prov == "twilio"):
         return fail(f"{name} is only for Telnyx lines")
     turn_on = not bool(row["cur"])
     with db_connect() as conn:
