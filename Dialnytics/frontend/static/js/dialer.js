@@ -1739,9 +1739,25 @@ function hangup() {
         call._audioEl = el;
     }
     function detachLegAudio(call) {
-        if (!call || !call._audioEl) return;
-        try { call._audioEl.pause(); call._audioEl.srcObject = null; call._audioEl.remove(); } catch (e) {}
-        call._audioEl = null;
+        if (!call) return;
+        if (call._audioEl) { try { call._audioEl.pause(); call._audioEl.srcObject = null; call._audioEl.remove(); } catch (e) {} call._audioEl = null; }
+        if (call._primeEl) { try { call._primeEl.pause(); call._primeEl.srcObject = null; call._primeEl.remove(); } catch (e) {} call._primeEl = null; }
+    }
+    // Chrome/Safari pull NO audio into WebAudio from a remote WebRTC stream unless that
+    // stream is ALSO sinked to a media element. The active leg is sinked to the main
+    // <audio> only AFTER its mix source is built, so its source can stay silent — then the
+    // OTHER callers never hear the active-leg caller. Prime every leg with a muted element.
+    function primeLeg(call) {
+        if (!call || !call.remoteStream || call._primeEl) return;
+        try {
+            const el = document.createElement('audio');
+            el.autoplay = true; el.muted = true; el.setAttribute('playsinline', '');
+            el.srcObject = call.remoteStream;
+            el.style.display = 'none';
+            document.body.appendChild(el);
+            el.play().catch(() => {});
+            call._primeEl = el;
+        } catch (e) {}
     }
     function teardownMixer() {
         if (!mixer) return;
@@ -1776,6 +1792,7 @@ function hangup() {
             catch (e) { ctx = new Ctx(); }
             legs.forEach(lowLatency);
             const micSrc = ctx.createMediaStreamSource(new MediaStream([mic]));
+            legs.forEach(primeLeg);     // make sure EVERY caller's audio can flow into the mix
             const remotes = legs.map((leg) => {
                 if (leg !== activeCall) attachLegAudio(leg);     // you hear every caller
                 try { return leg.remoteStream ? ctx.createMediaStreamSource(leg.remoteStream) : null; }
@@ -1872,8 +1889,12 @@ function hangup() {
     // Record both sides of the call (caller + agent) into one track.
     function recordingStream(call) {
         if (mixer && mixer.rec) return mixer.rec;
-        const remote = call.remoteStream;
-        const local = call.localStream || (call.options && call.options.localStream) || null;
+        // Pull BOTH sides reliably. EchoDial (and sometimes Twilio) expose no localStream
+        // getter, so without the RTCPeerConnection fallback the agent's own mic is dropped
+        // and the recording has only the far party's voice. callStreams() handles all providers.
+        const s = callStreams(call);
+        const remote = s.remote;
+        const local = s.local;
         const Ctx = window.AudioContext || window.webkitAudioContext;
         if (!remote) return null;
         if (!Ctx || !local) return remote;
