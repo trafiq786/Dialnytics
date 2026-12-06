@@ -40,6 +40,7 @@ from starlette.concurrency import run_in_threadpool  # noqa: E402
 import ring_group as rg  # noqa: E402  (shared numbers: ring every free member)
 import live_listen as ll  # noqa: E402  (supervisors listen / whisper / join live calls)
 import twilio_live as tll  # noqa: E402  (same, for Twilio lines via conference coaching)
+import connexcs as cx  # noqa: E402  (ConnexCS API: customers=providers, auto-provision SIP users)
 import website_orders as wo  # noqa: E402  (orders from the marketing website)
 import partners as pb  # noqa: E402  (white-label partners: wallet + seats)
 import announcements as an  # noqa: E402  (admin announcements: popup, banner, bell)
@@ -253,6 +254,65 @@ SIP_GLOBAL = {
 }
 def sip_global_enabled():
     return bool(SIP_GLOBAL["wss"] and SIP_GLOBAL["domain"] and SIP_GLOBAL["password"])
+
+
+# ---- ConnexCS provisioning: the agent's number is the SIP username, the global
+#      SIP password is the password, and the chosen ConnexCS customer owns it. ----
+def _cx_sip_username(phone):
+    return re.sub(r"\D", "", str(phone or ""))
+
+
+def _cx_reconcile(user, users_list, apply=True):
+    """Make the ConnexCS SIP user match this dialer user's state.
+    Returns a short human-readable action string. Never assumes anything is set."""
+    if not cx.enabled():
+        return "skip: no ConnexCS token"
+    uname = _cx_sip_username(user.get("phone_number"))
+    cid = user.get("connexcs_customer_id")
+    active = user.get("is_active", True)
+    existing = cx.find_sip_user(uname, users_list) if uname else None
+    want = bool(active and uname and cid)
+    if not want:
+        if existing:
+            if apply:
+                cx.delete_sip_user(existing["id"])
+            return f"delete SIP {uname} (id {existing['id']})"
+        return "nothing"
+    if existing and existing.get("company_id") == int(cid):
+        return f"ok: {uname} already under customer {cid}"
+    pwd = SIP_GLOBAL["password"] or ""
+    if not pwd:
+        return "skip: SIP_PASSWORD not set"
+    if existing:
+        if apply:
+            cx.delete_sip_user(existing["id"])
+            cx.create_sip_user(int(cid), uname, pwd, cx.template_for(int(cid), users_list))
+        return f"move {uname}: customer {existing.get('company_id')} -> {cid}"
+    if apply:
+        cx.create_sip_user(int(cid), uname, pwd, cx.template_for(int(cid), users_list))
+    return f"create {uname} under customer {cid}"
+
+
+def _cx_sync_sip(user_id, old_number=""):
+    """Best-effort reconcile for one user; never raises into the caller."""
+    try:
+        with db_connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("""SELECT id, phone_number, connexcs_customer_id, is_active
+                    FROM public.dialnytics_users WHERE id=%s""", (user_id,))
+                user = cur.fetchone()
+        if not user or not cx.enabled():
+            return
+        users_list = cx.list_sip_users()
+        ou = _cx_sip_username(old_number)
+        if ou and ou != _cx_sip_username(user.get("phone_number")):
+            old = cx.find_sip_user(ou, users_list)
+            if old:
+                cx.delete_sip_user(old["id"])
+                users_list = [u for u in users_list if u.get("id") != old["id"]]
+        _cx_reconcile(user, users_list, apply=True)
+    except Exception as exc:
+        log.warning("ConnexCS SIP sync failed for user %s: %s", user_id, getattr(exc, "detail", exc))
 
 
 def echo_cfg_for(user):
@@ -625,6 +685,9 @@ CREATE TABLE IF NOT EXISTS public.sip_providers (
 );
 REVOKE ALL ON public.sip_providers FROM anon, authenticated;
 ALTER TABLE public.dialnytics_users ADD COLUMN IF NOT EXISTS sip_provider_id integer;
+-- ConnexCS customer this agent's SIP user lives under ("provider" in the UI).
+ALTER TABLE public.dialnytics_users ADD COLUMN IF NOT EXISTS connexcs_customer_id integer;
+ALTER TABLE public.dialnytics_users ADD COLUMN IF NOT EXISTS connexcs_customer_name text;
 -- 32: Local presence. A pool of the customer's OWN caller-IDs. When a user has
 --     local_presence on, an outbound echodial call picks a CLI from the pool whose
 --     area code matches the dialled number (falls back to the user's own number).
@@ -1439,7 +1502,7 @@ def require_admin(request):
 def _customer_data(email):
     with db_connect() as conn:
         with conn.cursor() as cur:
-            cur.execute("""SELECT u.id,u.name,u.email,u.phone_number,u.provider,u.telnyx_account,u.twilio_account,u.sip_provider_id,u.twilio_in,u.account_id,u.plan_name,
+            cur.execute("""SELECT u.id,u.name,u.email,u.phone_number,u.provider,u.telnyx_account,u.twilio_account,u.sip_provider_id,u.connexcs_customer_id,u.connexcs_customer_name,u.twilio_in,u.account_id,u.plan_name,
                 u.plan_start,u.plan_renewal,u.created_at,u.is_active,u.is_demo,
                 u.last_paid_amount,u.recording_premium,u.contact_name,u.contact_phone,
                 u.contact_address,u.customer_notes,
@@ -1504,7 +1567,7 @@ def customer_detail(request:Request,email:str):
         'user':admin,'customer':c,'payments':payments,'costs':costs,
         'payments_json':json.dumps([{'pid':r['pid'],'pkr':float(r['amount_pkr'] or 0),'usd':float(r['amount_usd'] or 0),
                                     'method':r['method'] or '','reference':r['reference'] or ''} for r in payments]).replace('<','\\u003c'),
-        'twilio_ready':twilio_enabled(),'hybrid_number_ok':hybrid_number_ok})
+        'twilio_ready':twilio_enabled(),'hybrid_number_ok':hybrid_number_ok,'cur_line':user_line(c)})
 
 
 @app.post('/customers/{email}/hybrid')
@@ -1570,12 +1633,29 @@ def customer_update(request:Request,email:str,name:str=Form(...),plan_name:str=F
 
 
 @app.post('/customers/{email}/set-provider')
-def customer_set_provider(request: Request, email: str, provider: str = Form(...),
-                          sip_provider_id: str = Form("")):
+def customer_set_provider(request: Request, email: str, provider: str = Form(""),
+                          sip_provider_id: str = Form(""),
+                          connexcs_customer_id: str = Form("")):
     """Switch a user's provider while KEEPING their current number as caller ID.
     Used for EchoDial / any SIP provider: same number, calls go out through it."""
     require_admin(request)
     from urllib.parse import quote
+    # New model: "provider" = a ConnexCS customer. Move the agent's SIP user there.
+    if str(connexcs_customer_id).strip().isdigit():
+        cid = int(connexcs_customer_id)
+        with db_connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT id FROM public.dialnytics_users WHERE lower(email)=lower(%s)", (email,))
+                row = cur.fetchone()
+                if not row:
+                    raise HTTPException(404, "User not found")
+                cur.execute("""UPDATE public.dialnytics_users
+                    SET provider='echodial', sip_provider_id=NULL, connexcs_customer_id=%s WHERE id=%s""",
+                            (cid, row["id"]))
+        refresh_users()
+        _cx_sync_sip(row["id"])          # move SIP from old customer to the new one
+        log.info("ConnexCS customer for %s set to %s", email, cid)
+        return RedirectResponse("/customers/" + quote(email, safe="") + "?number_updated=1", status_code=303)
     provider = (provider or "").strip()
     if provider not in PROVIDERS:
         raise HTTPException(422, "Unknown provider")
@@ -1599,6 +1679,74 @@ def customer_set_provider(request: Request, email: str, provider: str = Form(...
     refresh_users()
     log.info("Provider for %s set to %s (number kept: %s)", email, provider, number)
     return RedirectResponse("/customers/" + quote(email, safe="") + "?number_updated=1", status_code=303)
+
+
+# ---- ConnexCS super-admin: customers (= providers), connection test, migration ----
+@app.get("/api/connexcs/customers")
+def api_connexcs_customers(request: Request):
+    require_admin(request)
+    if not cx.enabled():
+        return JSONResponse({"enabled": False, "customers": []})
+    try:
+        return JSONResponse({"enabled": True, "customers": cx.list_customers()},
+                            headers={"Cache-Control": "no-store"})
+    except cx.ConnexError as exc:
+        return JSONResponse({"enabled": True, "error": exc.detail, "customers": []}, status_code=502)
+
+
+@app.get("/admin/connexcs/ping")
+def api_connexcs_ping(request: Request):
+    require_admin(request)
+    try:
+        return JSONResponse(cx.ping())
+    except cx.ConnexError as exc:
+        return JSONResponse({"ok": False, "error": exc.detail}, status_code=exc.status)
+
+
+@app.post("/admin/connexcs/migrate")
+def api_connexcs_migrate(request: Request, apply: str = Form(""), default_customer_id: str = Form("")):
+    """Dry-run (default) or apply: ensure every active agent has a SIP user under
+    their ConnexCS customer (username = number, password = global SIP password).
+    Users with no customer yet are put under default_customer_id."""
+    require_admin(request)
+    if not cx.enabled():
+        return JSONResponse({"error": "CONNEXCS_API_TOKEN not set on the server"}, status_code=503)
+    if not (SIP_GLOBAL["password"] or "").strip():
+        return JSONResponse({"error": "SIP_PASSWORD not set on the server"}, status_code=503)
+    do_apply = str(apply).strip() in ("1", "true", "yes", "apply")
+    dflt = int(default_customer_id) if str(default_customer_id).strip().isdigit() else None
+    try:
+        users_list = cx.list_sip_users()
+    except cx.ConnexError as exc:
+        return JSONResponse({"error": exc.detail}, status_code=502)
+    with db_connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""SELECT id, name, email, phone_number, connexcs_customer_id, is_active
+                FROM public.dialnytics_users
+                WHERE is_active=TRUE AND role<>'admin' AND phone_number IS NOT NULL
+                ORDER BY email""")
+            users = cur.fetchall()
+    rows, changed = [], 0
+    for u in users:
+        cid = u.get("connexcs_customer_id") or dflt
+        if do_apply and not u.get("connexcs_customer_id") and dflt:
+            with db_connect() as conn:
+                with conn.cursor() as cur:
+                    cur.execute("UPDATE public.dialnytics_users SET connexcs_customer_id=%s WHERE id=%s", (dflt, u["id"]))
+        try:
+            action = _cx_reconcile(dict(u, connexcs_customer_id=cid), users_list, apply=do_apply)
+        except Exception as exc:
+            action = "ERROR: " + str(getattr(exc, "detail", exc))
+        if do_apply and action.startswith(("create", "move", "delete")):
+            changed += 1
+            try:
+                users_list = cx.list_sip_users()     # refresh after a change
+            except cx.ConnexError:
+                pass
+        rows.append({"email": u["email"], "number": u["phone_number"], "customer_id": cid, "action": action})
+    if do_apply:
+        refresh_users()
+    return JSONResponse({"apply": do_apply, "count": len(rows), "changed": changed, "rows": rows})
 
 
 @app.post('/admin/provider-switch')
@@ -1838,7 +1986,8 @@ def routing_to_global_sip(request: Request, provider_label: str = Form("")):
 
 @app.post('/customers/{email}/change-number')
 def customer_change_number(request: Request, email: str, phone_number: str = Form(...),
-                                 provider: str = Form("telnyx"), sip_provider_id: str = Form("")):
+                                 provider: str = Form("telnyx"), sip_provider_id: str = Form(""),
+                                 connexcs_customer_id: str = Form("")):
     require_admin(request)
     from urllib.parse import quote
     new_number = phone_number.strip()
@@ -1875,12 +2024,17 @@ def customer_change_number(request: Request, email: str, phone_number: str = For
             cur.execute('INSERT INTO public.caller_id_assignments(user_id,phone_number) VALUES (%s,%s)', (target['id'],new_number))
             cur.execute('UPDATE public.dialnytics_users SET phone_number=%s,provider=%s,sip_provider_id=%s WHERE id=%s',
                         (new_number,provider,sip_id,target['id']))
+            if str(connexcs_customer_id).strip().isdigit():
+                cur.execute('UPDATE public.dialnytics_users SET connexcs_customer_id=%s WHERE id=%s',
+                            (int(connexcs_customer_id), target['id']))
     if provider == 'telnyx':
         _set_user_telnyx_account(target['id'], telnyx_number_accounts().get(new_number, 't1'))
     elif provider == 'twilio':
         _set_user_twilio_account(target['id'], new_number)
     _sync_twilio_inbound(target['id'], provider, new_number)
     refresh_users()
+    # Number is the SIP username: recreate the ConnexCS SIP user for the new number.
+    _cx_sync_sip(target['id'], old_number=target.get('phone_number') or "")
     if provider == 'twilio':
         _twilio_configure_number(new_number)
     return RedirectResponse('/customers/' + quote(email, safe='') + '?number_updated=1', status_code=303)
@@ -2211,6 +2365,7 @@ async def create_user(
     is_demo: bool = Form(False),
     provider: str = Form("telnyx"),
     sip_provider_id: str = Form(""),
+    connexcs_customer_id: str = Form(""),
     user_type: str = Form("customer"),
     company_mode: str = Form("new"),
     company_name: str = Form(""),
@@ -2360,6 +2515,10 @@ async def create_user(
                     if _plabel:
                         cur.execute('UPDATE public.dialnytics_users SET provider_label=%s WHERE id=%s',
                                     (_plabel, new_id))
+                # ConnexCS customer ("provider" in the UI) this agent's SIP lives under.
+                if str(connexcs_customer_id).strip().isdigit():
+                    cur.execute('UPDATE public.dialnytics_users SET connexcs_customer_id=%s WHERE id=%s',
+                                (int(connexcs_customer_id), new_id))
                 if phone_number:
                     cur.execute('INSERT INTO public.caller_id_assignments(user_id,phone_number) VALUES (%s,%s)',
                                 (new_id,phone_number))
@@ -2379,6 +2538,9 @@ async def create_user(
     if phone_number:
         _sync_twilio_inbound(new_id, provider, phone_number)
     refresh_users()
+    # Create the agent's SIP user in ConnexCS under the chosen customer (best-effort).
+    if cx.enabled():
+        await run_in_threadpool(_cx_sync_sip, new_id)
     if phone_number:
         if provider == 'twilio':
             _twilio_configure_number(phone_number)
@@ -2537,7 +2699,7 @@ def delete_user(request: Request, email: str = Form(...)):
         return RedirectResponse(url="/users?error=Cannot+delete+your+own+account", status_code=303)
     with db_connect() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT id,role FROM public.dialnytics_users WHERE email=%s AND is_active=TRUE FOR UPDATE", (email,))
+            cur.execute("SELECT id,role,phone_number FROM public.dialnytics_users WHERE email=%s AND is_active=TRUE FOR UPDATE", (email,))
             target = cur.fetchone()
             if not target or target["role"] == "admin":
                 return RedirectResponse(url="/users?error=User+not+found+or+protected", status_code=303)
@@ -2550,6 +2712,8 @@ def delete_user(request: Request, email: str = Form(...)):
         import logging
         logging.exception("Unable to terminate all active incoming calls on user deletion")
     refresh_users()
+    # Remove this agent's SIP user from ConnexCS (number captured before it was cleared).
+    _cx_sync_sip(target["id"], old_number=target.get("phone_number") or "")
     return RedirectResponse(url="/users?deleted=1", status_code=303)
 
 @app.post("/users/repayment")
@@ -2704,26 +2868,31 @@ def provider_labels_list():
     return out
 
 
+_CX_CUST_CACHE = {"at": 0.0, "data": []}
+
+
+def cx_customers_cached(ttl=300):
+    """ConnexCS customers (= providers), cached briefly to avoid an API call per render."""
+    now = time.time()
+    if now - _CX_CUST_CACHE["at"] < ttl and _CX_CUST_CACHE["data"]:
+        return _CX_CUST_CACHE["data"]
+    if not cx.enabled():
+        return _CX_CUST_CACHE["data"]
+    try:
+        _CX_CUST_CACHE.update(at=now, data=cx.list_customers())
+    except Exception as exc:
+        log.warning("ConnexCS customers fetch failed: %s", getattr(exc, "detail", exc))
+    return _CX_CUST_CACHE["data"]
+
+
 def calling_lines():
-    """Provider choices for the admin: Telnyx 1/2, Twilio 1/2, then the SIP carrier labels."""
+    """Provider choices = ConnexCS customers. Each agent's own number is the SIP
+    username under the chosen customer; the shared global SIP password is used."""
     out = []
-    for key, label in (("t1", "Telnyx 1"), ("t2", "Telnyx 2")):
-        c = TELNYX_ACCOUNTS.get(key)
-        out.append({"value": "telnyx:" + key, "provider": "telnyx", "account": key, "label": label,
-                    "ready": bool(c and c["api_key"])})
-    for key, label in (("w1", "Twilio 1"), ("w2", "Twilio 2")):
-        c = TWILIO_ACCOUNTS.get(key)
-        out.append({"value": "twilio:" + key, "provider": "twilio", "account": key, "label": label,
-                    "ready": bool(c and c["sid"] and c["token"])})
-    # SIP carriers via the ONE global SIP. Pick a label; the user's own number becomes the
-    # SIP username. No per-user SIP provider needed. Label is just for the record.
-    for name in provider_labels_list():
-        out.append({"value": "echodial:label:" + name, "provider": "echodial", "account": "",
-                    "label": name, "ready": sip_global_enabled(), "manual": True, "label_only": True})
-    # Legacy per-user SIP providers (kept so existing setups still work).
-    for p in sip_providers_all():
-        out.append({"value": "echodial:" + str(p["id"]), "provider": "echodial", "account": str(p["id"]),
-                    "label": p["name"] + " (legacy)", "ready": True, "manual": True})
+    for c in cx_customers_cached():
+        out.append({"value": "cx:" + str(c["id"]), "provider": "echodial", "account": "",
+                    "cid": c["id"], "label": c["name"], "ready": sip_global_enabled(),
+                    "manual": True, "label_only": True})
     return out
 
 
@@ -2737,23 +2906,9 @@ def provider_labels_save(request: Request, labels: str = Form('')):
     return RedirectResponse('/users/new?msg=' + quote('Provider list updated', safe=''), status_code=303)
 
 def user_line(u):
-    prov = (u.get("provider") or "telnyx")
-    if prov == "echodial":
-        # Legacy per-user SIP provider -> its own line.
-        if u.get("sip_provider_id"):
-            return "echodial:" + str(u.get("sip_provider_id"))
-        # Global SIP user -> the carrier-label line. Match the user's own label if listed,
-        # else fall back to the first label so an ECHODIAL line stays selected (never Telnyx).
-        lbl = (u.get("provider_label") or "").strip()
-        labels = provider_labels_list()
-        if lbl:
-            return "echodial:label:" + lbl
-        if labels:
-            return "echodial:label:" + labels[0]
-        return "echodial:label:SIP"
-    if prov == "twilio":
-        return "twilio:" + (u.get("twilio_account") or "w1")
-    return "telnyx:" + (u.get("telnyx_account") or "t1")
+    """The provider-dropdown value for a user = their ConnexCS customer line."""
+    cid = u.get("connexcs_customer_id")
+    return "cx:" + str(cid) if cid else ""
 
 templates.env.globals["calling_lines"] = calling_lines
 templates.env.globals["provider_labels_list"] = provider_labels_list
