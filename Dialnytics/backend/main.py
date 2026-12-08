@@ -6063,8 +6063,10 @@ async def crm_import(request: Request, file: UploadFile = File(...)):
                         skipped += 1; continue
                     phone = _import_number(phone_raw, region_cc)
                     name = (name or "").strip()[:150]
-                    if not phone or not name:
+                    if not phone:
                         skipped += 1; continue
+                    if not name:
+                        name = phone            # numbers-only list: use the number as the lead name
                     if phone in existing or phone in seen:
                         skipped += 1; continue       # already in CRM, or duplicate within the file
                     seen.add(phone)
