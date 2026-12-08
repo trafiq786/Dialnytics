@@ -55,12 +55,13 @@
         onsubmit="return confirm('Switch provider for this user, keeping the same number? They should refresh the dialer.');"
         id="switchProviderForm">
     <select id="switchProviderSel" class="cm-input" style="max-width:260px">
-      {% for l in calling_lines() %}<option value="{{ l.cid }}"{% if customer.connexcs_customer_id and l.cid|string == customer.connexcs_customer_id|string %} selected{% endif %}>{{ l.label }}</option>{% endfor %}
+      {% for l in calling_lines() %}<option value="{{ l.value }}" data-provider="{{ l.provider }}" data-cid="{{ l.cid }}"{% if l.value == cur_line %} selected{% endif %}{% if not l.ready %} disabled{% endif %}>{{ l.label }}{% if not l.ready %} — not set up{% endif %}</option>{% endfor %}
     </select>
+    <input type="hidden" name="provider" id="switchProv" value="echodial">
     <input type="hidden" name="connexcs_customer_id" id="switchCid" value="{{ customer.connexcs_customer_id or '' }}">
     <button class="cm-btn" type="submit">Switch provider</button>
   </form>
-  <script>(function(){var s=document.getElementById('switchProviderSel');if(!s)return;function sync(){var o=s.selectedOptions[0];document.getElementById('switchCid').value=o.value||'';}s.addEventListener('change',sync);sync();})();</script>
+  <script>(function(){var s=document.getElementById('switchProviderSel');if(!s)return;function sync(){var o=s.selectedOptions[0];document.getElementById('switchProv').value=o.dataset.provider||'echodial';document.getElementById('switchCid').value=o.dataset.cid||'';}s.addEventListener('change',sync);sync();})();</script>
   {% if customer.sip_provider_id %}
   <hr style="border:none;border-top:1px solid var(--border);margin:16px 0">
   <h3 style="margin:0 0 6px;font-size:14px">🆕 Move to global SIP (new system)</h3>

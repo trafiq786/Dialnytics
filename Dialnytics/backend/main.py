@@ -2886,13 +2886,21 @@ def cx_customers_cached(ttl=300):
 
 
 def calling_lines():
-    """Provider choices = ConnexCS customers. Each agent's own number is the SIP
-    username under the chosen customer; the shared global SIP password is used."""
+    """Provider choices: ConnexCS customers (SIP, username = the agent's number),
+    plus Telnyx 1/2 and Twilio 1/2."""
     out = []
     for c in cx_customers_cached():
         out.append({"value": "cx:" + str(c["id"]), "provider": "echodial", "account": "",
                     "cid": c["id"], "label": c["name"], "ready": sip_global_enabled(),
                     "manual": True, "label_only": True})
+    for key, label in (("t1", "Telnyx 1"), ("t2", "Telnyx 2")):
+        c = TELNYX_ACCOUNTS.get(key)
+        out.append({"value": "telnyx:" + key, "provider": "telnyx", "account": key, "cid": "",
+                    "label": label, "ready": bool(c and c.get("api_key")), "manual": False})
+    for key, label in (("w1", "Twilio 1"), ("w2", "Twilio 2")):
+        c = TWILIO_ACCOUNTS.get(key)
+        out.append({"value": "twilio:" + key, "provider": "twilio", "account": key, "cid": "",
+                    "label": label, "ready": bool(c and c.get("sid") and c.get("token")), "manual": False})
     return out
 
 
@@ -2906,7 +2914,12 @@ def provider_labels_save(request: Request, labels: str = Form('')):
     return RedirectResponse('/users/new?msg=' + quote('Provider list updated', safe=''), status_code=303)
 
 def user_line(u):
-    """The provider-dropdown value for a user = their ConnexCS customer line."""
+    """The provider-dropdown value for a user: their ConnexCS customer, or Telnyx/Twilio line."""
+    prov = (u.get("provider") or "")
+    if prov == "telnyx":
+        return "telnyx:" + (u.get("telnyx_account") or "t1")
+    if prov == "twilio":
+        return "twilio:" + (u.get("twilio_account") or "w1")
     cid = u.get("connexcs_customer_id")
     return "cx:" + str(cid) if cid else ""
 
