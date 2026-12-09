@@ -689,6 +689,8 @@ ALTER TABLE public.dialnytics_users ADD COLUMN IF NOT EXISTS sip_provider_id int
 -- ConnexCS customer this agent's SIP user lives under ("provider" in the UI).
 ALTER TABLE public.dialnytics_users ADD COLUMN IF NOT EXISTS connexcs_customer_id integer;
 ALTER TABLE public.dialnytics_users ADD COLUMN IF NOT EXISTS connexcs_customer_name text;
+-- Super admin whitelist: which companies may use the campaign auto-dialer.
+ALTER TABLE public.dialnytics_accounts ADD COLUMN IF NOT EXISTS campaign_dialer boolean NOT NULL DEFAULT false;
 -- 32: Local presence. A pool of the customer's OWN caller-IDs. When a user has
 --     local_presence on, an outbound echodial call picks a CLI from the pool whose
 --     area code matches the dialled number (falls back to the user's own number).
@@ -2836,6 +2838,7 @@ def plan_status(user):
 
 templates.env.globals["has_recording"] = has_recording
 templates.env.globals["has_power"] = has_power
+templates.env.globals["account_campaign"] = lambda u: _account_campaign((u or {}).get("account_id"))
 templates.env.globals["support_whatsapp"] = os.getenv("SUPPORT_WHATSAPP", "447476629105").strip().lstrip("+")
 templates.env.globals["leg_tag"] = ct.leg_tag
 def provider_label(u):
@@ -4248,6 +4251,28 @@ def _account_live_listen(account_id):
     _live_cache[str(account_id)] = (val, time.time())
     return val
 
+
+_camp_cache = {}
+
+
+def _account_campaign(account_id):
+    """Super admin allowed the campaign auto-dialer for this company? (cached 20 s)"""
+    if not account_id:
+        return False
+    hit = _camp_cache.get(str(account_id))
+    if hit and time.time() - hit[1] < 20:
+        return hit[0]
+    try:
+        with db_connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT campaign_dialer FROM public.dialnytics_accounts WHERE id=%s", (account_id,))
+                row = cur.fetchone()
+        val = bool(row and row["campaign_dialer"])
+    except Exception:
+        val = False
+    _camp_cache[str(account_id)] = (val, time.time())
+    return val
+
 ll.setup(account_live_listen=_account_live_listen)
 
 def _tw_rest(method, path, form, acct):
@@ -4649,6 +4674,8 @@ async def twilio_voice(request: Request):
     # Campaign auto-dialer: the agent joins their own conference and waits there.
     # Leads the server dials are bridged into this conference when a human answers.
     if params.get("campaign_agent"):
+        if not _account_campaign(user.get("account_id")):
+            return _twiml_response(_say("The auto dialer is not enabled for your company."), "<Hangup/>")
         conf = cd.conf_name(user["id"])
         cb = _tw_url(f"/twilio/campaign-agent-conf?agent={user['id']}&acct={user.get('account_id')}")
         return _twiml_response(
@@ -4779,6 +4806,8 @@ async def api_campaign_start(request: Request):
     if not leads:
         raise HTTPException(status_code=422, detail="No leads found — upload leads in CRM first")
     acct_id = user.get("account_id") or user["id"]
+    if not _account_campaign(acct_id):
+        raise HTTPException(status_code=403, detail="The Auto Dialer is not enabled for your company")
     camp = await run_in_threadpool(cd.start, acct_id, user["id"], caller_id,
                                    user.get("twilio_account") or "w1", leads)
     return JSONResponse({"campaign_id": camp["id"], "leads": len(leads)})
@@ -4831,6 +4860,8 @@ def campaign_agent_page(request: Request):
         return RedirectResponse(url="/login", status_code=302)
     if user.get("provider") != "twilio":
         return locked_page(request, user, "Campaign agent (Twilio lines only)")
+    if not _account_campaign(user.get("account_id")):
+        return locked_page(request, user, "Auto Dialer")
     return templates.TemplateResponse(request=request, name="campaign_agent.html", context={"user": user})
 
 
@@ -6824,6 +6855,20 @@ async def company_live_listen(account_id: uuid.UUID, request: Request):
             if not cur.fetchone():
                 raise HTTPException(status_code=404, detail="Company not found")
     _live_cache.pop(str(account_id), None)
+    return RedirectResponse(f"/companies/{account_id}?msg=saved", status_code=303)
+
+@app.post("/companies/{account_id}/campaign-dialer")
+async def company_campaign_dialer(account_id: uuid.UUID, request: Request):
+    """Super admin allows / disallows the campaign auto-dialer for this company."""
+    require_admin(request)
+    form = await request.form()
+    on = str(form.get("on") or "") == "1"
+    with db_connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("UPDATE public.dialnytics_accounts SET campaign_dialer=%s WHERE id=%s RETURNING id", (on, account_id))
+            if not cur.fetchone():
+                raise HTTPException(status_code=404, detail="Company not found")
+    _camp_cache.pop(str(account_id), None)
     return RedirectResponse(f"/companies/{account_id}?msg=saved", status_code=303)
 
 @app.get("/team/member/{member_id}", response_class=HTMLResponse)
