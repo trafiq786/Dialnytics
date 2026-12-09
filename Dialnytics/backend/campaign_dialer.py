@@ -86,22 +86,40 @@ def active_campaign(account_id):
 
 def start(account_id, owner_id, caller_id, tw_account, leads):
     """Create a campaign, snapshot the leads, and kick a dial for every ready agent.
-    leads: list of (phone, name)."""
-    existing = active_campaign(account_id)
-    if existing:
-        return existing
+    leads: list of (phone, name).
+
+    The campaign row is committed FIRST, so the owner's panel flips to "running"
+    within a second; the leads are then bulk-loaded with COPY in a single pass
+    instead of one INSERT round-trip per lead. With a 5000-lead list that is the
+    difference between ~1s and the request hanging long enough to time out. A
+    per-account advisory lock makes a double-click (or a second owner) return the
+    one existing campaign instead of racing to create a duplicate."""
+    # tx1: get-or-create the campaign, serialized per account; commits on exit so
+    # the row (and so the "active" status the UI polls) is visible immediately.
+    created = False
     with D["db"]() as conn:
         with conn.cursor() as cur:
-            cur.execute("""INSERT INTO public.dn_campaign(account_id, owner_id, caller_id, tw_account)
-                VALUES (%s,%s,%s,%s) RETURNING *""",
-                (str(account_id), str(owner_id), caller_id or "", tw_account or "w1"))
+            cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("dncamp:" + str(account_id),))
+            cur.execute("""SELECT * FROM public.dn_campaign
+                WHERE account_id=%s AND status='active' ORDER BY id DESC LIMIT 1""", (str(account_id),))
             camp = cur.fetchone()
-            for phone, name in leads:
-                p = _digits(phone)
-                if not p:
-                    continue
-                cur.execute("""INSERT INTO public.dn_campaign_lead(campaign_id, phone, name)
-                    VALUES (%s,%s,%s)""", (camp["id"], ("+" + p) if not str(phone).startswith("+") else phone, name or ""))
+            if not camp:
+                cur.execute("""INSERT INTO public.dn_campaign(account_id, owner_id, caller_id, tw_account)
+                    VALUES (%s,%s,%s,%s) RETURNING *""",
+                    (str(account_id), str(owner_id), caller_id or "", tw_account or "w1"))
+                camp = cur.fetchone()
+                created = True
+    # tx2: bulk-load the leads for a freshly created campaign (COPY = one pass).
+    if created:
+        with D["db"]() as conn:
+            with conn.cursor() as cur:
+                with cur.copy("COPY public.dn_campaign_lead (campaign_id, phone, name, status) FROM STDIN") as cp:
+                    for phone, name in leads:
+                        p = _digits(phone)
+                        if not p:
+                            continue
+                        ph = phone if str(phone).startswith("+") else ("+" + p)
+                        cp.write_row((camp["id"], ph, name or "", "pending"))
     # Kick any agents already marked ready for this campaign.
     for a in _agents(camp["id"], state="ready"):
         _dial_next(camp, a)
@@ -130,19 +148,45 @@ def _agents(campaign_id, state=None):
             return cur.fetchall()
 
 
-def agent_ready(account_id, agent_id):
-    """Agent joined their conference and is available. Returns the campaign or None."""
-    camp = active_campaign(account_id)
-    if not camp:
-        return None
+def _mark_ready(camp, agent_id):
+    """Register an agent as ready for this campaign and kick a dial. The ON CONFLICT
+    only moves offline/ready -> ready; an agent mid-cycle (dialing / on_call) keeps
+    their state, so a repeated 'ready' ping (the panel self-heals by re-sending it)
+    never yanks a live call or triggers a second concurrent dial."""
     with D["db"]() as conn:
         with conn.cursor() as cur:
             cur.execute("""INSERT INTO public.dn_campaign_agent(campaign_id, user_id, state, conf_name)
                 VALUES (%s,%s,'ready',%s)
-                ON CONFLICT (campaign_id, user_id) DO UPDATE SET state='ready', conf_name=EXCLUDED.conf_name,
-                    updated_at=now()""", (camp["id"], str(agent_id), conf_name(agent_id)))
+                ON CONFLICT (campaign_id, user_id) DO UPDATE SET
+                    state = CASE WHEN public.dn_campaign_agent.state IN ('offline','ready')
+                                 THEN 'ready' ELSE public.dn_campaign_agent.state END,
+                    conf_name = EXCLUDED.conf_name, updated_at = now()""",
+                (camp["id"], str(agent_id), conf_name(agent_id)))
     _dial_next(camp, {"user_id": str(agent_id), "campaign_id": camp["id"]})
+
+
+def agent_ready(account_id, agent_id):
+    """Agent's waiting-conference started (Twilio webhook). Register + dial."""
+    camp = active_campaign(account_id)
+    if not camp:
+        return None
+    _mark_ready(camp, agent_id)
     return camp
+
+
+def agent_ready_now(account_id, agent_id):
+    """Direct registration from the 'Go Ready' button, independent of the Twilio
+    conference webhook (which can lag, or — if the agent went ready before the
+    owner started the campaign — never fire for the right campaign). The agent
+    panel calls this on Go Ready and, while no campaign is active yet, keeps
+    re-calling it from its poll so it self-registers the moment one starts.
+      * no active campaign -> {'ready': True, 'campaign': False}
+      * active campaign    -> {'ready': True, 'campaign': True, 'campaign_id': ..}"""
+    camp = active_campaign(account_id)
+    if not camp:
+        return {"ready": True, "campaign": False}
+    _mark_ready(camp, agent_id)
+    return {"ready": True, "campaign": True, "campaign_id": camp["id"]}
 
 
 def agent_offline(agent_id):

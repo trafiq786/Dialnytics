@@ -23,7 +23,7 @@
     <div class="module-stat"><small>Voicemail/machine</small><strong id="cMachine">0</strong></div>
     <div class="module-stat"><small>No answer</small><strong id="cNoans">0</strong></div>
     <div class="module-stat"><small>Remaining</small><strong id="cPending">0</strong></div>
-    <div class="module-stat"><small>Agents ready / on call</small><strong id="cAgents">0 / 0</strong></div>
+    <div class="module-stat"><small>Agents</small><strong id="cAgents">—</strong></div>
   </div>
   <p class="module-feedback" id="campMsg" role="status"></p>
 </div>
@@ -62,6 +62,19 @@
     return device;
   }
 
+  // Register readiness on the server directly (not just via the Twilio conference
+  // webhook), so the agent shows up for the campaign even if the webhook lags or
+  // the agent went ready before the owner started. Returns {campaign:true|false}.
+  async function postReady(){
+    try{ return await (await fetch('/api/campaign/agent/ready',{method:'POST'})).json(); }
+    catch(e){ return {}; }
+  }
+  function reflectReady(rr){
+    if(rr && rr.enabled===false){ setAgent('Auto Dialer is not enabled for your company.'); return; }
+    if(rr && rr.campaign===false){ setAgent('Ready — waiting for the owner to start the campaign…'); return; }
+    setAgent('Ready — waiting for a connected call…');
+  }
+
   $('goReady').onclick=async()=>{
     try{
       setAgent('Connecting…');
@@ -69,18 +82,24 @@
       agentCall=await device.connect({params:{campaign_agent:'1'}});
       agentCall.on('disconnect',()=>{ ready=false; $('goReady').disabled=false; $('goOffline').disabled=true; $('hangupNext').disabled=true; setAgent('Not ready.'); });
       ready=true; $('goReady').disabled=true; $('goOffline').disabled=false;
-      setAgent('Ready — waiting for a connected call…');
+      reflectReady(await postReady());
     }catch(e){ setAgent('Error: '+e.message); }
   };
-  $('goOffline').onclick=()=>{ try{ if(agentCall) agentCall.disconnect(); }catch(e){} };
+  $('goOffline').onclick=async()=>{
+    try{ if(agentCall) agentCall.disconnect(); }catch(e){}
+    try{ await fetch('/api/campaign/agent/offline',{method:'POST'}); }catch(e){}
+  };
   $('hangupNext').onclick=async()=>{ try{ await fetch('/api/campaign/agent/next',{method:'POST'}); setAgent('Ready — waiting for the next call…'); }catch(e){} };
 
   async function pollAgent(){
     if(!ready) return;
     try{
       const s=await (await fetch('/api/campaign/agent/state',{cache:'no-store'})).json();
-      if(s.on_call){ $('hangupNext').disabled=false; setAgent('On call: '+(s.name? (s.name+' — '):'' )+(s.number||'')); }
-      else { $('hangupNext').disabled=true; if(s.state==='dialing') setAgent('Dialing next lead…'); else setAgent('Ready — waiting for a connected call…'); }
+      if(s.on_call){ $('hangupNext').disabled=false; setAgent('On call: '+(s.name? (s.name+' — '):'' )+(s.number||'')); return; }
+      $('hangupNext').disabled=true;
+      if(s.state==='dialing'){ setAgent('Dialing next lead…'); }
+      else if(s.state==='ready'){ setAgent('Ready — waiting for a connected call…'); }
+      else { /* offline / unregistered: self-heal — re-register (e.g. campaign started after we went ready) */ reflectReady(await postReady()); }
     }catch(e){}
   }
 
@@ -104,7 +123,7 @@
         $('cStatus').textContent='Running'; $('cTotal').textContent=s.total; $('cHuman').textContent=s.answered_human;
         $('cConn').textContent=s.connected; $('cMachine').textContent=s.machine; $('cNoans').textContent=s.noanswer;
         $('cPending').textContent=s.pending;
-        const ag=s.agents||{}; $('cAgents').textContent=(ag.ready||0)+' / '+(ag.on_call||0);
+        const ag=s.agents||{}; $('cAgents').textContent=(ag.ready||0)+' ready · '+(ag.dialing||0)+' dialing · '+(ag.on_call||0)+' on call';
       }catch(e){}
     }
     setInterval(pollStats,2500); pollStats();

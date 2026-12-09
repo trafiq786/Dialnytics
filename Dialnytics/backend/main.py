@@ -4867,6 +4867,32 @@ def api_campaign_agent_state(request: Request):
     return JSONResponse(cd.agent_state(user["id"]), headers={"Cache-Control": "no-store"})
 
 
+@app.post("/api/campaign/agent/ready")
+def api_campaign_agent_ready(request: Request):
+    """Register the agent as ready directly, without waiting for the Twilio
+    conference webhook. The panel calls this on Go Ready and keeps re-calling it
+    from its poll until a campaign is active, so going ready before the owner
+    starts the campaign still works."""
+    user = get_current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    if user.get("provider") != "twilio":
+        raise HTTPException(status_code=403, detail="Twilio lines only")
+    acct = user.get("account_id") or user["id"]
+    if not _account_campaign(acct):
+        return JSONResponse({"ready": False, "enabled": False})
+    return JSONResponse(cd.agent_ready_now(acct, user["id"]), headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/campaign/agent/offline")
+def api_campaign_agent_offline(request: Request):
+    user = get_current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    cd.agent_offline(user["id"])
+    return JSONResponse({"ok": True})
+
+
 @app.get("/campaign-agent", response_class=HTMLResponse)
 def campaign_agent_page(request: Request):
     user = get_current_user(request)
