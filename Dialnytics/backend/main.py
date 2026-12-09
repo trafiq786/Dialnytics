@@ -766,6 +766,20 @@ def ensure_schema():
         log.exception("Automatic schema update failed; run SUPABASE_MIGRATION_07.sql manually")
 
 ensure_schema()
+
+def _ensure_accounts_cols():
+    """Belt-and-braces: apply the campaign_dialer column on its own so a failure
+    elsewhere in the big migration (which runs as one all-or-nothing transaction)
+    can't leave this column missing and 500 the super-admin toggle."""
+    try:
+        with db_connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("ALTER TABLE public.dialnytics_accounts "
+                            "ADD COLUMN IF NOT EXISTS campaign_dialer boolean NOT NULL DEFAULT false")
+    except Exception:
+        log.exception("ensure campaign_dialer column failed")
+
+_ensure_accounts_cols()
 DEFAULT_ADMIN = dict(users_db["admin@dialnytics.com"])
 DEFAULT_AGENT = dict(users_db["agent@dialnytics.com"])
 load_users()
@@ -6865,6 +6879,8 @@ async def company_campaign_dialer(account_id: uuid.UUID, request: Request):
     on = str(form.get("on") or "") == "1"
     with db_connect() as conn:
         with conn.cursor() as cur:
+            cur.execute("ALTER TABLE public.dialnytics_accounts "
+                        "ADD COLUMN IF NOT EXISTS campaign_dialer boolean NOT NULL DEFAULT false")
             cur.execute("UPDATE public.dialnytics_accounts SET campaign_dialer=%s WHERE id=%s RETURNING id", (on, account_id))
             if not cur.fetchone():
                 raise HTTPException(status_code=404, detail="Company not found")
