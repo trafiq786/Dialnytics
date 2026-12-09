@@ -11,9 +11,15 @@ So each ready agent runs an independent cycle; a connected human always lands on
 a free agent, and the agent never hears a voicemail. The whole thing is
 event-driven off Twilio webhooks (no background loop), which suits Render.
 
-States:  dn_campaign_agent.state = ready | dialing | on_call | offline
+The dialer over-dials: it keeps up to `lines` outbound calls in flight (not one
+per agent) so voicemail / no-answer are burned through fast and a free agent gets
+a live human quickly. A human answer is routed to ANY free agent; a human answer
+with no free agent at that instant is dropped ('dropped' = an abandoned call), so
+owners keep `lines` close to the number of agents.
+
+States:  dn_campaign_agent.state = ready | on_call | offline
          dn_campaign_lead.status = pending | dialing | connected | done
-                                   | machine | noanswer | failed
+                                   | machine | noanswer | failed | dropped
 """
 import logging
 import re
@@ -28,6 +34,7 @@ CREATE TABLE IF NOT EXISTS public.dn_campaign (
     caller_id     text NOT NULL DEFAULT '',
     tw_account    text NOT NULL DEFAULT 'w1',
     status        text NOT NULL DEFAULT 'active',   -- active | stopped | done
+    lines         int  NOT NULL DEFAULT 1,          -- simultaneous outbound calls to maintain
     created_at    timestamptz NOT NULL DEFAULT now(),
     ended_at      timestamptz
 );
@@ -84,9 +91,9 @@ def active_campaign(account_id):
             return cur.fetchone()
 
 
-def start(account_id, owner_id, caller_id, tw_account, leads):
-    """Create a campaign, snapshot the leads, and kick a dial for every ready agent.
-    leads: list of (phone, name).
+def start(account_id, owner_id, caller_id, tw_account, leads, lines=1):
+    """Create a campaign, snapshot the leads, and start dialing up to `lines` at once.
+    leads: list of (phone, name).  lines: simultaneous outbound calls to maintain.
 
     The campaign row is committed FIRST, so the owner's panel flips to "running"
     within a second; the leads are then bulk-loaded with COPY in a single pass
@@ -104,9 +111,10 @@ def start(account_id, owner_id, caller_id, tw_account, leads):
                 WHERE account_id=%s AND status='active' ORDER BY id DESC LIMIT 1""", (str(account_id),))
             camp = cur.fetchone()
             if not camp:
-                cur.execute("""INSERT INTO public.dn_campaign(account_id, owner_id, caller_id, tw_account)
-                    VALUES (%s,%s,%s,%s) RETURNING *""",
-                    (str(account_id), str(owner_id), caller_id or "", tw_account or "w1"))
+                cur.execute("""INSERT INTO public.dn_campaign(account_id, owner_id, caller_id, tw_account, lines)
+                    VALUES (%s,%s,%s,%s,%s) RETURNING *""",
+                    (str(account_id), str(owner_id), caller_id or "", tw_account or "w1",
+                     max(1, min(int(lines or 1), 50))))
                 camp = cur.fetchone()
                 created = True
     # tx2: bulk-load the leads for a freshly created campaign (COPY = one pass).
@@ -120,9 +128,8 @@ def start(account_id, owner_id, caller_id, tw_account, leads):
                             continue
                         ph = phone if str(phone).startswith("+") else ("+" + p)
                         cp.write_row((camp["id"], ph, name or "", "pending"))
-    # Kick any agents already marked ready for this campaign.
-    for a in _agents(camp["id"], state="ready"):
-        _dial_next(camp, a)
+    # Start dialing (up to `lines`) if any agent is already ready.
+    _pump(camp)
     return camp
 
 
@@ -162,7 +169,7 @@ def _mark_ready(camp, agent_id):
                                  THEN 'ready' ELSE public.dn_campaign_agent.state END,
                     conf_name = EXCLUDED.conf_name, updated_at = now()""",
                 (camp["id"], str(agent_id), conf_name(agent_id)))
-    _dial_next(camp, {"user_id": str(agent_id), "campaign_id": camp["id"]})
+    _pump(camp)
 
 
 def agent_ready(account_id, agent_id):
@@ -232,30 +239,52 @@ def agent_state(agent_id):
 
 
 # ------------------------------------------------------------------ dialing
-def _dial_next(camp, agent):
-    """Claim the next pending lead for this agent and place an AMD call."""
-    if camp.get("status") not in (None, "active"):
+def _lines(camp):
+    try:
+        n = int(camp.get("lines") or 1)
+    except (TypeError, ValueError):
+        n = 1
+    return max(1, min(n, 50))
+
+
+def _pump(camp):
+    """Keep up to `lines` outbound calls in flight while at least one agent is free
+    and pending leads remain. Over-dials so voicemail / no-answer are skipped fast
+    and a free agent gets a live human quickly. If no agent is free we don't dial
+    (dialing into zero capacity would only produce abandoned calls)."""
+    if (camp.get("status") or "active") != "active":
         return
-    aid = str(agent["user_id"])
     cid = camp["id"]
     with D["db"]() as conn:
         with conn.cursor() as cur:
-            # Only dial if this agent is free (ready).
-            cur.execute("SELECT state FROM public.dn_campaign_agent WHERE campaign_id=%s AND user_id=%s", (cid, aid))
-            row = cur.fetchone()
-            if not row or row["state"] != "ready":
-                return
-            # Claim one pending lead atomically.
-            cur.execute("""UPDATE public.dn_campaign_lead SET status='dialing', agent_id=%s, updated_at=now()
+            cur.execute("SELECT count(*) AS n FROM public.dn_campaign_agent WHERE campaign_id=%s AND state='ready'", (cid,))
+            free = cur.fetchone()["n"]
+            cur.execute("SELECT count(*) AS n FROM public.dn_campaign_lead WHERE campaign_id=%s AND status='dialing'", (cid,))
+            inflight = cur.fetchone()["n"]
+    if free <= 0:
+        return
+    want = _lines(camp) - inflight
+    while want > 0:
+        if not _dial_one(camp):
+            break  # no pending leads left
+        want -= 1
+
+
+def _dial_one(camp):
+    """Claim one pending lead and place an AMD call (not bound to an agent yet — a
+    human answer is routed to a free agent when it comes in). Returns False only
+    when there are no pending leads left to dial."""
+    cid = camp["id"]
+    with D["db"]() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""UPDATE public.dn_campaign_lead SET status='dialing', agent_id=NULL, updated_at=now()
                 WHERE id = (SELECT id FROM public.dn_campaign_lead
                             WHERE campaign_id=%s AND status='pending'
                             ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
-                RETURNING *""", (aid, cid))
+                RETURNING *""", (cid,))
             lead = cur.fetchone()
-            if not lead:
-                return  # no leads left; agent stays ready
-            cur.execute("""UPDATE public.dn_campaign_agent SET state='dialing', current_lead_id=%s, updated_at=now()
-                WHERE campaign_id=%s AND user_id=%s""", (lead["id"], cid, aid))
+    if not lead:
+        return False
     base = D["base"]
     form = {
         "From": camp["caller_id"],
@@ -277,52 +306,26 @@ def _dial_next(camp, agent):
                 cur.execute("UPDATE public.dn_campaign_lead SET call_sid=%s WHERE id=%s", (sid, lead["id"]))
     except Exception as exc:
         log.warning("campaign dial failed lead %s: %s", lead["id"], getattr(exc, "detail", exc))
-        # Release the lead + agent so the cycle continues.
-        _finish_lead(lead["id"], "failed")
+        with D["db"]() as conn:
+            with conn.cursor() as cur:
+                cur.execute("UPDATE public.dn_campaign_lead SET status='failed', updated_at=now() WHERE id=%s", (lead["id"],))
+    return True
 
 
 def _lead(lead_id):
     with D["db"]() as conn:
         with conn.cursor() as cur:
-            cur.execute("""SELECT l.*, c.status AS camp_status, c.account_id, c.caller_id, c.tw_account
+            cur.execute("""SELECT l.*, c.status AS camp_status, c.account_id, c.caller_id,
+                                  c.tw_account, c.lines
                 FROM public.dn_campaign_lead l JOIN public.dn_campaign c ON c.id=l.campaign_id
                 WHERE l.id=%s""", (lead_id,))
             return cur.fetchone()
 
 
-def _agent_of(campaign_id, user_id):
-    with D["db"]() as conn:
-        with conn.cursor() as cur:
-            cur.execute("SELECT * FROM public.dn_campaign_agent WHERE campaign_id=%s AND user_id=%s",
-                        (campaign_id, str(user_id)))
-            return cur.fetchone()
-
-
-def _free_and_next(lead):
-    """Mark the lead's agent free and dial the next lead for them (if still current)."""
-    aid = lead.get("agent_id")
-    if not aid:
-        return
-    with D["db"]() as conn:
-        with conn.cursor() as cur:
-            cur.execute("""UPDATE public.dn_campaign_agent SET state='ready', current_lead_id=NULL, updated_at=now()
-                WHERE campaign_id=%s AND user_id=%s AND current_lead_id=%s AND state<>'offline'
-                RETURNING user_id""", (lead["campaign_id"], str(aid), lead["id"]))
-            freed = cur.fetchone()
-    if freed:
-        camp = {"id": lead["campaign_id"], "status": lead.get("camp_status"),
-                "caller_id": lead.get("caller_id"), "tw_account": lead.get("tw_account")}
-        _dial_next(camp, {"user_id": str(aid), "campaign_id": lead["campaign_id"]})
-
-
-def _finish_lead(lead_id, status):
-    lead = _lead(lead_id)
-    if not lead:
-        return
-    with D["db"]() as conn:
-        with conn.cursor() as cur:
-            cur.execute("UPDATE public.dn_campaign_lead SET status=%s, updated_at=now() WHERE id=%s", (status, lead_id))
-    _free_and_next(lead)
+def _camp_from_lead(lead):
+    return {"id": lead["campaign_id"], "status": lead.get("camp_status"),
+            "caller_id": lead.get("caller_id"), "tw_account": lead.get("tw_account"),
+            "lines": lead.get("lines")}
 
 
 # ------------------------------------------------------------------ webhooks
@@ -331,53 +334,78 @@ HUMAN = {"human"}   # only a real human answer connects; everything else is skip
 
 def on_lead_answer(lead_id, answered_by):
     """Twilio AMD result (the dialed call's Url). Returns a TwiML action tuple:
-       ("bridge", conf_name) to connect to the agent, or ("hangup", reason)."""
+       ("bridge", conf_name) to connect a human to a free agent, or
+       ("hangup", reason) for a machine / no-answer / no free agent."""
     lead = _lead(lead_id)
     if not lead:
         return ("hangup", "unknown lead")
     ab = (answered_by or "").lower()
-    agent = _agent_of(lead["campaign_id"], lead["agent_id"]) if lead.get("agent_id") else None
-    # Must still be this agent's current lead and campaign still active.
-    live = agent and agent.get("current_lead_id") == lead["id"] and lead.get("camp_status") == "active"
     with D["db"]() as conn:
         with conn.cursor() as cur:
             cur.execute("UPDATE public.dn_campaign_lead SET answered_by=%s WHERE id=%s", (ab, lead_id))
-    if ab in HUMAN and live:
+    active = lead.get("camp_status") == "active"
+    fresh = lead["status"] == "dialing"
+    if ab in HUMAN and active and fresh:
+        # Route the live human to ANY one free agent (claimed atomically, longest-idle
+        # first so calls spread evenly across agents).
         with D["db"]() as conn:
             with conn.cursor() as cur:
-                cur.execute("UPDATE public.dn_campaign_lead SET status='connected', updated_at=now() WHERE id=%s", (lead_id,))
-                cur.execute("""UPDATE public.dn_campaign_agent SET state='on_call', updated_at=now()
-                    WHERE campaign_id=%s AND user_id=%s""", (lead["campaign_id"], str(lead["agent_id"])))
-        return ("bridge", agent["conf_name"] or conf_name(lead["agent_id"]))
-    # Machine / fax / unknown / stale: drop and move this agent to the next lead.
-    status = "machine" if ab.startswith("machine") or ab == "fax" else ("done" if not live else "machine")
-    with D["db"]() as conn:
-        with conn.cursor() as cur:
-            cur.execute("UPDATE public.dn_campaign_lead SET status=%s, updated_at=now() WHERE id=%s", (status, lead_id))
-    if live:
-        _free_and_next(lead)
+                cur.execute("""UPDATE public.dn_campaign_agent SET state='on_call', current_lead_id=%s, updated_at=now()
+                    WHERE campaign_id=%s AND user_id = (
+                        SELECT user_id FROM public.dn_campaign_agent
+                        WHERE campaign_id=%s AND state='ready'
+                        ORDER BY updated_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+                    RETURNING user_id, conf_name""", (lead_id, lead["campaign_id"], lead["campaign_id"]))
+                agent = cur.fetchone()
+                if agent:
+                    cur.execute("""UPDATE public.dn_campaign_lead SET status='connected', agent_id=%s, updated_at=now()
+                        WHERE id=%s""", (str(agent["user_id"]), lead_id))
+        if agent:
+            return ("bridge", agent.get("conf_name") or conf_name(agent["user_id"]))
+        # Human answered but every agent is busy -> abandoned call.
+        with D["db"]() as conn:
+            with conn.cursor() as cur:
+                cur.execute("UPDATE public.dn_campaign_lead SET status='dropped', updated_at=now() WHERE id=%s", (lead_id,))
+        _pump(_camp_from_lead(lead))
+        return ("hangup", "no-free-agent")
+    # Machine / fax / unknown / stale: mark it and keep the pipeline full.
+    if fresh:
+        status = "machine" if (ab.startswith("machine") or ab == "fax") else "noanswer"
+        with D["db"]() as conn:
+            with conn.cursor() as cur:
+                cur.execute("UPDATE public.dn_campaign_lead SET status=%s, updated_at=now() WHERE id=%s", (status, lead_id))
+    if active:
+        _pump(_camp_from_lead(lead))
     return ("hangup", ab or "no-amd")
 
 
 def on_lead_status(lead_id, call_status):
-    """Twilio Calls StatusCallback (terminal). Free the agent + dial next."""
+    """Twilio Calls StatusCallback (terminal). Finalize the lead, free its agent if
+    it was connected, and keep the dial pipeline full."""
     cs = (call_status or "").lower()
     lead = _lead(lead_id)
     if not lead:
         return
-    # Only act while this lead is still the agent's current one (avoid stale double-dials).
-    agent = _agent_of(lead["campaign_id"], lead["agent_id"]) if lead.get("agent_id") else None
-    if not (agent and agent.get("current_lead_id") == lead["id"]):
-        return
-    final = {"completed": "done", "busy": "noanswer", "no-answer": "noanswer",
-             "failed": "failed", "canceled": "noanswer"}.get(cs, "done")
-    # A connected call that completed is 'done'; one that never connected is noanswer/failed.
-    if lead["status"] == "connected":
-        final = "done"
-    with D["db"]() as conn:
-        with conn.cursor() as cur:
-            cur.execute("UPDATE public.dn_campaign_lead SET status=%s, updated_at=now() WHERE id=%s", (final, lead_id))
-    _free_and_next(lead)
+    st = lead["status"]
+    if st == "connected" and lead.get("agent_id"):
+        # A bridged human call ended -> free that agent so the pump refills.
+        with D["db"]() as conn:
+            with conn.cursor() as cur:
+                cur.execute("UPDATE public.dn_campaign_lead SET status='done', updated_at=now() WHERE id=%s", (lead_id,))
+                cur.execute("""UPDATE public.dn_campaign_agent SET state='ready', current_lead_id=NULL, updated_at=now()
+                    WHERE campaign_id=%s AND user_id=%s AND current_lead_id=%s AND state<>'offline'""",
+                    (lead["campaign_id"], str(lead["agent_id"]), lead_id))
+    elif st == "dialing":
+        # Ended before a human was routed (no-answer / busy / failed / hang-up).
+        final = {"busy": "noanswer", "no-answer": "noanswer", "failed": "failed",
+                 "canceled": "noanswer", "completed": "noanswer"}.get(cs, "noanswer")
+        with D["db"]() as conn:
+            with conn.cursor() as cur:
+                cur.execute("UPDATE public.dn_campaign_lead SET status=%s, updated_at=now() WHERE id=%s AND status='dialing'",
+                            (final, lead_id))
+    # machine / noanswer / dropped / done are already terminal — just keep dialing.
+    if (lead.get("camp_status") or "") == "active":
+        _pump(_camp_from_lead(lead))
 
 
 # ------------------------------------------------------------------ stats
@@ -391,9 +419,12 @@ def stats(campaign_id):
                 WHERE campaign_id=%s GROUP BY state""", (campaign_id,))
             ag = {r["state"]: r["n"] for r in cur.fetchall()}
     total = sum(by.values())
-    done = by.get("done", 0) + by.get("machine", 0) + by.get("noanswer", 0) + by.get("failed", 0)
+    done = (by.get("done", 0) + by.get("machine", 0) + by.get("noanswer", 0)
+            + by.get("failed", 0) + by.get("dropped", 0))
     return {"total": total, "pending": by.get("pending", 0), "dialing": by.get("dialing", 0),
             "connected": by.get("connected", 0), "done": done,
-            "answered_human": by.get("connected", 0) + by.get("done", 0),
-            "machine": by.get("machine", 0), "noanswer": by.get("noanswer", 0),
+            "answered_human": by.get("connected", 0) + by.get("done", 0) + by.get("dropped", 0),
+            "machine": by.get("machine", 0),
+            "noanswer": by.get("noanswer", 0) + by.get("failed", 0),
+            "dropped": by.get("dropped", 0),
             "agents": ag, "by_status": by}

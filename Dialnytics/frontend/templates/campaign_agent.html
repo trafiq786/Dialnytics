@@ -12,6 +12,7 @@
   <h2>Campaign (owner)</h2>
   <div class="module-toolbar">
     <label>Caller ID (your Twilio number)<input id="campCli" type="text" placeholder="+1XXXXXXXXXX" value="{{ user.phone_number or '' }}"></label>
+    <label>Lines (calls at once)<input id="campLines" type="number" min="1" max="50" step="1" value="10" style="width:90px"></label>
     <button type="button" class="module-btn primary" id="campStart">Start campaign</button>
     <button type="button" class="module-btn danger" id="campStop">Stop</button>
   </div>
@@ -108,11 +109,12 @@
     $('campStart').onclick=async()=>{
       msg('Starting…');
       const cli=($('campCli').value||'').trim();
+      const lines=Math.max(1,Math.min(parseInt($('campLines').value||'10',10)||10,50));
       try{
-        const r=await fetch('/api/campaign/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({caller_id:cli})});
+        const r=await fetch('/api/campaign/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({caller_id:cli,lines:lines})});
         const d=await r.json();
         if(!r.ok){ msg('✗ '+(d.detail||'failed')); return; }
-        msg('✓ Campaign started — '+d.leads+' leads. Agents should Go Ready.');
+        msg('✓ Campaign started — '+d.leads+' leads, '+d.lines+' lines at once. Agents should Go Ready.');
       }catch(e){ msg('✗ '+e); }
     };
     $('campStop').onclick=async()=>{ if(!confirm('Stop the campaign?'))return; await fetch('/api/campaign/stop',{method:'POST'}); msg('Stopped.'); };
@@ -123,7 +125,8 @@
         $('cStatus').textContent='Running'; $('cTotal').textContent=s.total; $('cHuman').textContent=s.answered_human;
         $('cConn').textContent=s.connected; $('cMachine').textContent=s.machine; $('cNoans').textContent=s.noanswer;
         $('cPending').textContent=s.pending;
-        const ag=s.agents||{}; $('cAgents').textContent=(ag.ready||0)+' ready · '+(ag.dialing||0)+' dialing · '+(ag.on_call||0)+' on call';
+        const ag=s.agents||{}; $('cAgents').textContent=(ag.ready||0)+' ready · '+(ag.on_call||0)+' on call · '+(s.dialing||0)+' dialing';
+        if(s.dropped){ msg('⚠ '+s.dropped+' answered call(s) dropped — all agents were busy. Add agents or lower Lines.'); }
       }catch(e){}
     }
     setInterval(pollStats,2500); pollStats();

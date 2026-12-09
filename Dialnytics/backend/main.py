@@ -768,16 +768,21 @@ def ensure_schema():
 ensure_schema()
 
 def _ensure_accounts_cols():
-    """Belt-and-braces: apply the campaign_dialer column on its own so a failure
-    elsewhere in the big migration (which runs as one all-or-nothing transaction)
-    can't leave this column missing and 500 the super-admin toggle."""
-    try:
-        with db_connect() as conn:
-            with conn.cursor() as cur:
-                cur.execute("ALTER TABLE public.dialnytics_accounts "
-                            "ADD COLUMN IF NOT EXISTS campaign_dialer boolean NOT NULL DEFAULT false")
-    except Exception:
-        log.exception("ensure campaign_dialer column failed")
+    """Belt-and-braces: apply newer columns on their own so a failure elsewhere in
+    the big migration (which runs as one all-or-nothing transaction) can't leave a
+    column missing and 500 the feature that needs it. Each runs in its own tx."""
+    for sql, label in (
+        ("ALTER TABLE public.dialnytics_accounts "
+         "ADD COLUMN IF NOT EXISTS campaign_dialer boolean NOT NULL DEFAULT false", "campaign_dialer"),
+        ("ALTER TABLE public.dn_campaign "
+         "ADD COLUMN IF NOT EXISTS lines int NOT NULL DEFAULT 1", "dn_campaign.lines"),
+    ):
+        try:
+            with db_connect() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(sql)
+        except Exception:
+            log.exception("ensure column failed: %s", label)
 
 _ensure_accounts_cols()
 DEFAULT_ADMIN = dict(users_db["admin@dialnytics.com"])
@@ -4812,6 +4817,10 @@ async def api_campaign_start(request: Request):
     caller_id = (data.get("caller_id") or user.get("phone_number") or "").strip()
     if not re.fullmatch(r"\+[1-9]\d{6,14}", caller_id or ""):
         raise HTTPException(status_code=422, detail="A valid caller ID (your Twilio number) is required")
+    try:
+        lines = max(1, min(int(data.get("lines") or 1), 50))
+    except (TypeError, ValueError):
+        lines = 1
     with db_connect() as conn:
         with conn.cursor() as cur:
             cur.execute("""SELECT phone, COALESCE(name,'') AS name FROM public.crm_leads
@@ -4823,8 +4832,8 @@ async def api_campaign_start(request: Request):
     if not _account_campaign(acct_id):
         raise HTTPException(status_code=403, detail="The Auto Dialer is not enabled for your company")
     camp = await run_in_threadpool(cd.start, acct_id, user["id"], caller_id,
-                                   user.get("twilio_account") or "w1", leads)
-    return JSONResponse({"campaign_id": camp["id"], "leads": len(leads)})
+                                   user.get("twilio_account") or "w1", leads, lines)
+    return JSONResponse({"campaign_id": camp["id"], "leads": len(leads), "lines": lines})
 
 
 @app.post("/api/campaign/stop")
