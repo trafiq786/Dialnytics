@@ -41,6 +41,7 @@ import ring_group as rg  # noqa: E402  (shared numbers: ring every free member)
 import live_listen as ll  # noqa: E402  (supervisors listen / whisper / join live calls)
 import twilio_live as tll  # noqa: E402  (same, for Twilio lines via conference coaching)
 import connexcs as cx  # noqa: E402  (ConnexCS API: customers=providers, auto-provision SIP users)
+import campaign_dialer as cd  # noqa: E402  (Twilio campaign auto-dialer: progressive + AMD)
 import website_orders as wo  # noqa: E402  (orders from the marketing website)
 import partners as pb  # noqa: E402  (white-label partners: wallet + seats)
 import announcements as an  # noqa: E402  (admin announcements: popup, banner, bell)
@@ -750,7 +751,7 @@ DO $$ BEGIN
     CREATE INDEX IF NOT EXISTS idx_pqi_lead ON public.power_queue_items(lead_id);
   END IF;
 END $$;
-""" + ct.SCHEMA_SQL + rg.SCHEMA_SQL + wo.SCHEMA_SQL + ll.SCHEMA_SQL + tll.SCHEMA_SQL + pb.SCHEMA_SQL + an.SCHEMA_SQL + ai.SCHEMA_SQL
+""" + ct.SCHEMA_SQL + rg.SCHEMA_SQL + wo.SCHEMA_SQL + ll.SCHEMA_SQL + tll.SCHEMA_SQL + cd.SCHEMA_SQL + pb.SCHEMA_SQL + an.SCHEMA_SQL + ai.SCHEMA_SQL
 
 def ensure_schema():
     """Idempotent additive migration (same SQL as SUPABASE_MIGRATION_07)."""
@@ -4257,6 +4258,8 @@ def _tw_rest(method, path, form, acct):
 tll.setup(db=db_connect, tw=_tw_rest, identity_for_user=vh.identity_for_user,
           account_live_listen=_account_live_listen)
 
+cd.setup(db=db_connect, tw=_tw_rest, base=PUBLIC_BASE_URL, xml_attr=vh.xml_attr)
+
 def _can_live_team(user, account_id):
     if _is_admin(user):
         return True
@@ -4643,6 +4646,16 @@ async def twilio_voice(request: Request):
         return _twiml_response(_say("This account is not allowed to place calls."), "<Hangup/>")
     if user.get("role") != "admin" and plan_status(user)["days_left"] < 0:
         return _twiml_response(_say("Your subscription has expired."), "<Hangup/>")
+    # Campaign auto-dialer: the agent joins their own conference and waits there.
+    # Leads the server dials are bridged into this conference when a human answers.
+    if params.get("campaign_agent"):
+        conf = cd.conf_name(user["id"])
+        cb = _tw_url(f"/twilio/campaign-agent-conf?agent={user['id']}&acct={user.get('account_id')}")
+        return _twiml_response(
+            f'<Dial answerOnBridge="false" timeLimit="28800">'
+            f'<Conference startConferenceOnEnter="true" endConferenceOnExit="true" beep="false" '
+            f'waitUrl="" statusCallback="{cb}" statusCallbackMethod="POST" '
+            f'statusCallbackEvent="start end">{vh.xml_attr(conf)}</Conference></Dial>')
     if not re.fullmatch(r"\+[1-9]\d{6,14}", to_number):
         return _twiml_response(_say("The number you dialed is not valid."), "<Hangup/>")
     if not user.get("phone_number"):
@@ -4690,6 +4703,136 @@ async def twilio_conf(request: Request):
     elif event == "conference-end":
         await run_in_threadpool(tll.conf_ended, conf_sid, friendly)
     return Response("", media_type="application/xml")
+
+
+# ---- Campaign auto-dialer (progressive + AMD) webhooks & API --------------
+@app.post("/twilio/campaign-agent-conf")
+async def twilio_campaign_agent_conf(request: Request):
+    """Agent's waiting-conference status: on start mark them ready and begin
+    dialing; on end mark them offline."""
+    params = await _twilio_params(request)
+    event = (params.get("StatusCallbackEvent") or "").lower()
+    agent = request.query_params.get("agent")
+    acct = request.query_params.get("acct")
+    if event == "conference-start" and agent and acct:
+        await run_in_threadpool(cd.agent_ready, acct, agent)
+    elif event == "conference-end" and agent:
+        await run_in_threadpool(cd.agent_offline, agent)
+    return Response("", media_type="application/xml")
+
+
+@app.post("/twilio/campaign-lead")
+async def twilio_campaign_lead(request: Request):
+    """The dialed lead answered. AMD has run: a human is bridged to the agent's
+    conference; a machine / voicemail is hung up and the agent moves on."""
+    params = await _twilio_params(request)
+    lead_id = request.query_params.get("lead")
+    answered_by = params.get("AnsweredBy") or ""
+    try:
+        action, arg = await run_in_threadpool(cd.on_lead_answer, int(lead_id), answered_by)
+    except Exception:
+        log.exception("campaign-lead handler failed")
+        action, arg = ("hangup", "error")
+    if action == "bridge":
+        return _twiml_response(
+            f'<Dial answerOnBridge="false" timeLimit="14400">'
+            f'<Conference beep="false" startConferenceOnEnter="true" endConferenceOnExit="false">'
+            f'{vh.xml_attr(arg)}</Conference></Dial>')
+    return _twiml_response("<Hangup/>")
+
+
+@app.post("/twilio/campaign-status")
+async def twilio_campaign_status(request: Request):
+    """The dialed call ended (completed / no-answer / busy / failed): free the
+    agent and dial the next lead for them."""
+    params = await _twilio_params(request)
+    lead_id = request.query_params.get("lead")
+    cs = params.get("CallStatus") or ""
+    if lead_id:
+        await run_in_threadpool(cd.on_lead_status, int(lead_id), cs)
+    return Response("", media_type="application/xml")
+
+
+@app.post("/api/campaign/start")
+async def api_campaign_start(request: Request):
+    user = get_current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    if not _is_owner(user):
+        raise HTTPException(status_code=403, detail="Only the company owner can start a campaign")
+    if not has_power(user):
+        raise HTTPException(status_code=402, detail="Campaigns & Power Dialer is an add-on for your plan")
+    if not twilio_enabled():
+        raise HTTPException(status_code=503, detail="Twilio is not configured on the server")
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    caller_id = (data.get("caller_id") or user.get("phone_number") or "").strip()
+    if not re.fullmatch(r"\+[1-9]\d{6,14}", caller_id or ""):
+        raise HTTPException(status_code=422, detail="A valid caller ID (your Twilio number) is required")
+    with db_connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""SELECT phone, COALESCE(name,'') AS name FROM public.crm_leads
+                WHERE user_id=%s AND phone IS NOT NULL AND phone<>''""", (user["id"],))
+            leads = [(r["phone"], r["name"]) for r in cur.fetchall()]
+    if not leads:
+        raise HTTPException(status_code=422, detail="No leads found — upload leads in CRM first")
+    acct_id = user.get("account_id") or user["id"]
+    camp = await run_in_threadpool(cd.start, acct_id, user["id"], caller_id,
+                                   user.get("twilio_account") or "w1", leads)
+    return JSONResponse({"campaign_id": camp["id"], "leads": len(leads)})
+
+
+@app.post("/api/campaign/stop")
+async def api_campaign_stop(request: Request):
+    user = get_current_user(request)
+    if not user or not _is_owner(user):
+        raise HTTPException(status_code=403, detail="Only the owner can stop a campaign")
+    camp = cd.active_campaign(user.get("account_id") or user["id"])
+    if camp:
+        await run_in_threadpool(cd.stop, camp["id"])
+    return JSONResponse({"stopped": True})
+
+
+@app.get("/api/campaign/stats")
+def api_campaign_stats(request: Request):
+    user = get_current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    camp = cd.active_campaign(user.get("account_id") or user["id"])
+    if not camp:
+        return JSONResponse({"active": False})
+    out = {"active": True, "campaign_id": camp["id"]}
+    out.update(cd.stats(camp["id"]))
+    return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/campaign/agent/next")
+def api_campaign_agent_next(request: Request):
+    user = get_current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    return JSONResponse(cd.agent_hangup_current(user["id"]))
+
+
+@app.get("/api/campaign/agent/state")
+def api_campaign_agent_state(request: Request):
+    user = get_current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    return JSONResponse(cd.agent_state(user["id"]), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/campaign-agent", response_class=HTMLResponse)
+def campaign_agent_page(request: Request):
+    user = get_current_user(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=302)
+    if user.get("provider") != "twilio":
+        return locked_page(request, user, "Campaign agent (Twilio lines only)")
+    return templates.TemplateResponse(request=request, name="campaign_agent.html", context={"user": user})
+
 
 def _twilio_group_ring_twiml(gid, users, logs):
     parts = []

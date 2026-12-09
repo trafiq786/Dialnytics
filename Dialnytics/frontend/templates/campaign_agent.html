@@ -1,0 +1,114 @@
+{% extends "base.html" %}
+{% block title %}Campaign Dialer — Dialnytics{% endblock %}
+{% block content %}
+<div class="module-head">
+  <div><div class="eyebrow">AUTO DIALER</div><h1>Campaign Dialer</h1>
+  <p class="muted">Server auto-dials your CRM leads. Only real human answers connect to a free agent — voicemail and no-answers are skipped.</p></div>
+  <a class="module-btn" href="/crm">Manage CRM leads →</a>
+</div>
+
+{% if user.account_role == 'owner' or user.role == 'admin' %}
+<div class="module-card" id="ownerPanel">
+  <h2>Campaign (owner)</h2>
+  <div class="module-toolbar">
+    <label>Caller ID (your Twilio number)<input id="campCli" type="text" placeholder="+1XXXXXXXXXX" value="{{ user.phone_number or '' }}"></label>
+    <button type="button" class="module-btn primary" id="campStart">Start campaign</button>
+    <button type="button" class="module-btn danger" id="campStop">Stop</button>
+  </div>
+  <div class="module-stats" style="margin-top:8px">
+    <div class="module-stat"><small>Status</small><strong id="cStatus">—</strong></div>
+    <div class="module-stat"><small>Total leads</small><strong id="cTotal">0</strong></div>
+    <div class="module-stat"><small>Human answered</small><strong id="cHuman">0</strong></div>
+    <div class="module-stat"><small>On call now</small><strong id="cConn">0</strong></div>
+    <div class="module-stat"><small>Voicemail/machine</small><strong id="cMachine">0</strong></div>
+    <div class="module-stat"><small>No answer</small><strong id="cNoans">0</strong></div>
+    <div class="module-stat"><small>Remaining</small><strong id="cPending">0</strong></div>
+    <div class="module-stat"><small>Agents ready / on call</small><strong id="cAgents">0 / 0</strong></div>
+  </div>
+  <p class="module-feedback" id="campMsg" role="status"></p>
+</div>
+{% endif %}
+
+<div class="module-card" id="agentPanel">
+  <h2>Agent</h2>
+  <p class="muted">Go ready to receive connected calls. You'll sit silently until a real person answers — then you're connected automatically.</p>
+  <div class="module-toolbar">
+    <button type="button" class="module-btn primary" id="goReady">Go Ready</button>
+    <button type="button" class="module-btn" id="goOffline" disabled>Go Offline</button>
+    <button type="button" class="module-btn danger" id="hangupNext" disabled>Hang up &amp; next →</button>
+  </div>
+  <div id="agentState" class="power-current" style="margin-top:10px">Not ready.</div>
+</div>
+
+{% endblock %}
+{% block scripts %}<script>
+(function(){
+  const $=id=>document.getElementById(id);
+  const owner = {{ 'true' if (user.account_role == 'owner' or user.role == 'admin') else 'false' }};
+  let device=null, agentCall=null, ready=false;
+
+  function msg(t){ if($('campMsg')) $('campMsg').textContent=t||''; }
+  function setAgent(t){ $('agentState').textContent=t; }
+
+  async function ensureDevice(){
+    if(device) return device;
+    const r=await fetch('/api/twilio-token',{cache:'no-store'});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok||!d.token){ throw new Error(d.detail||'Could not get Twilio token'); }
+    if(!(window.Twilio&&window.Twilio.Device)) throw new Error('Twilio SDK not loaded');
+    device=new Twilio.Device(d.token,{codecPreferences:['opus','pcmu'],logLevel:'warn'});
+    device.on('tokenWillExpire',async()=>{try{const t=await (await fetch('/api/twilio-token')).json();device.updateToken(t.token);}catch(e){}});
+    await device.register();
+    return device;
+  }
+
+  $('goReady').onclick=async()=>{
+    try{
+      setAgent('Connecting…');
+      await ensureDevice();
+      agentCall=await device.connect({params:{campaign_agent:'1'}});
+      agentCall.on('disconnect',()=>{ ready=false; $('goReady').disabled=false; $('goOffline').disabled=true; $('hangupNext').disabled=true; setAgent('Not ready.'); });
+      ready=true; $('goReady').disabled=true; $('goOffline').disabled=false;
+      setAgent('Ready — waiting for a connected call…');
+    }catch(e){ setAgent('Error: '+e.message); }
+  };
+  $('goOffline').onclick=()=>{ try{ if(agentCall) agentCall.disconnect(); }catch(e){} };
+  $('hangupNext').onclick=async()=>{ try{ await fetch('/api/campaign/agent/next',{method:'POST'}); setAgent('Ready — waiting for the next call…'); }catch(e){} };
+
+  async function pollAgent(){
+    if(!ready) return;
+    try{
+      const s=await (await fetch('/api/campaign/agent/state',{cache:'no-store'})).json();
+      if(s.on_call){ $('hangupNext').disabled=false; setAgent('On call: '+(s.name? (s.name+' — '):'' )+(s.number||'')); }
+      else { $('hangupNext').disabled=true; if(s.state==='dialing') setAgent('Dialing next lead…'); else setAgent('Ready — waiting for a connected call…'); }
+    }catch(e){}
+  }
+
+  // Owner controls
+  if(owner){
+    $('campStart').onclick=async()=>{
+      msg('Starting…');
+      const cli=($('campCli').value||'').trim();
+      try{
+        const r=await fetch('/api/campaign/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({caller_id:cli})});
+        const d=await r.json();
+        if(!r.ok){ msg('✗ '+(d.detail||'failed')); return; }
+        msg('✓ Campaign started — '+d.leads+' leads. Agents should Go Ready.');
+      }catch(e){ msg('✗ '+e); }
+    };
+    $('campStop').onclick=async()=>{ if(!confirm('Stop the campaign?'))return; await fetch('/api/campaign/stop',{method:'POST'}); msg('Stopped.'); };
+    async function pollStats(){
+      try{
+        const s=await (await fetch('/api/campaign/stats',{cache:'no-store'})).json();
+        if(!s.active){ $('cStatus').textContent='Not running'; return; }
+        $('cStatus').textContent='Running'; $('cTotal').textContent=s.total; $('cHuman').textContent=s.answered_human;
+        $('cConn').textContent=s.connected; $('cMachine').textContent=s.machine; $('cNoans').textContent=s.noanswer;
+        $('cPending').textContent=s.pending;
+        const ag=s.agents||{}; $('cAgents').textContent=(ag.ready||0)+' / '+(ag.on_call||0);
+      }catch(e){}
+    }
+    setInterval(pollStats,2500); pollStats();
+  }
+  setInterval(pollAgent,2000);
+})();
+</script>{% endblock %}
