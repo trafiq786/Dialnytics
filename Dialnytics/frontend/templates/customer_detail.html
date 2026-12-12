@@ -161,7 +161,7 @@ if(!manualMode){document.getElementById('numLabel').textContent = 'Available ' +
 </script>
 <style>
   .ag-chip{background:#1f2937;padding:2px 8px;border-radius:10px;font-size:11px;margin:1px;display:inline-block}
-  dialog.ag-modal{border:none;border-radius:16px;max-width:420px;width:92%;background:#0f172a;color:#e5e7eb;padding:0;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+  dialog.ag-modal{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);margin:0;border:none;border-radius:16px;max-width:420px;width:92%;max-height:90vh;overflow:auto;background:#0f172a;color:#e5e7eb;padding:0;box-shadow:0 20px 60px rgba(0,0,0,.5)}
   dialog.ag-modal::backdrop{background:rgba(2,6,23,.65)}
   dialog.ag-modal .ag-body{padding:22px}
   dialog.ag-modal h3{margin:0}
