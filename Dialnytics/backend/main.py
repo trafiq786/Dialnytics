@@ -329,8 +329,10 @@ def echo_cfg_for(user):
                 "username": row["username"].strip(), "password": row["password"],
                 "name": row["name"]}
     # DialSyx-style: explicit per-agent SIP username + password (typed in on the agent
-    # form, matching a SIP user created in ConnexCS). Uses the global WSS/domain.
-    if user and sip_global_enabled() and (user.get("sip_username") or "").strip() \
+    # form, matching a SIP user created in ConnexCS). The agent supplies its own password,
+    # so this only needs the switch's WSS + domain from env (SIP_PASSWORD not required).
+    if user and SIP_GLOBAL["wss"] and SIP_GLOBAL["domain"] \
+            and (user.get("sip_username") or "").strip() \
             and (user.get("sip_password") or "").strip():
         return {"wss": SIP_GLOBAL["wss"], "domain": SIP_GLOBAL["domain"],
                 "username": user["sip_username"].strip(), "password": user["sip_password"],
@@ -1720,6 +1722,10 @@ def agent_update(request: Request, agent_id: str, cust_email: str = Form(...),
     sets.append('phone_number=%s'); params.append(num or None)
     if su:
         sets.append('sip_username=%s'); params.append(su)
+        # An agent with a SIP login uses the browser-SIP (ConnexCS) dialer, so pin the
+        # provider — otherwise an older agent keeps a stale provider and the dialer asks
+        # the wrong token endpoint (the "RTC error / line could not connect").
+        sets.append("provider='echodial'")
     # Only overwrite the SIP password when a new one is typed in (blank = keep current).
     if (sip_password or '').strip():
         sets.append('sip_password=%s'); params.append(sip_password)
