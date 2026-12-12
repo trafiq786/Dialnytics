@@ -209,7 +209,10 @@ if(!manualMode){document.getElementById('numLabel').textContent = 'Available ' +
       <button type="button" class="ag-x" onclick="document.getElementById('ag-{{ a.id }}').close()">×</button>
     </div>
     <div class="cm-field"><label>Name</label><input name="name" value="{{ a.name }}"></div>
-    <div class="cm-field"><label>New password (blank = keep)</label><input type="password" name="new_password" minlength="12" autocomplete="new-password"></div>
+    <div class="cm-field"><label>Caller ID / Number (E.164, optional)</label><input name="agent_number" value="{{ a.phone_number or '' }}" placeholder="+1XXXXXXXXXX"></div>
+    <div class="cm-field"><label>SIP Username <small class="cm-muted">(from ConnexCS)</small></label><input name="sip_username" value="{{ a.sip_username or '' }}" autocomplete="off"></div>
+    <div class="cm-field"><label>SIP Password <small class="cm-muted">(blank = keep current)</small></label><input type="password" name="sip_password" autocomplete="new-password"></div>
+    <div class="cm-field"><label>New login password (blank = keep)</label><input type="password" name="new_password" minlength="12" autocomplete="new-password"></div>
     <div class="ag-checks" style="margin:10px 0">
       <label><input type="checkbox" name="feat_campaigns" value="1" {% if a.campaigns_enabled %}checked{% endif %}> Campaigns</label>
       <label><input type="checkbox" name="feat_messaging" value="1" {% if a.sms_enabled %}checked{% endif %}> Messaging</label>
@@ -236,8 +239,10 @@ if(!manualMode){document.getElementById('numLabel').textContent = 'Available ' +
     </div>
     <div class="cm-field"><label>Agent Name</label><input name="agent_name" required></div>
     <div class="cm-field"><label>Login Email</label><input type="email" name="agent_email" required></div>
-    <div class="cm-field"><label>Password (min 12 chars)</label><input type="password" name="agent_password" minlength="12" required autocomplete="new-password"></div>
-    <div class="cm-field"><label>Caller ID / Number (E.164)</label><input name="agent_number" placeholder="+1XXXXXXXXXX" required></div>
+    <div class="cm-field"><label>Login Password (min 12 chars)</label><input type="password" name="agent_password" minlength="12" required autocomplete="new-password"></div>
+    <div class="cm-field"><label>SIP Username <small class="cm-muted">(from ConnexCS)</small></label><input name="sip_username" required autocomplete="off"></div>
+    <div class="cm-field"><label>SIP Password <small class="cm-muted">(from ConnexCS)</small></label><input type="password" name="sip_password" required autocomplete="new-password"></div>
+    <div class="cm-field"><label>Caller ID / Number (E.164, optional)</label><input name="agent_number" placeholder="+1XXXXXXXXXX"></div>
     <div class="ag-checks" style="margin:10px 0">
       <label><input type="checkbox" name="feat_campaigns" value="1"> Campaigns</label>
       <label><input type="checkbox" name="feat_messaging" value="1"> Messaging</label>

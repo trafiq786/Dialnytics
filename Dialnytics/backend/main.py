@@ -328,6 +328,13 @@ def echo_cfg_for(user):
                 "domain": (row["sip_domain"] or _sip_domain_from_wss(row["wss"])).strip(),
                 "username": row["username"].strip(), "password": row["password"],
                 "name": row["name"]}
+    # DialSyx-style: explicit per-agent SIP username + password (typed in on the agent
+    # form, matching a SIP user created in ConnexCS). Uses the global WSS/domain.
+    if user and sip_global_enabled() and (user.get("sip_username") or "").strip() \
+            and (user.get("sip_password") or "").strip():
+        return {"wss": SIP_GLOBAL["wss"], "domain": SIP_GLOBAL["domain"],
+                "username": user["sip_username"].strip(), "password": user["sip_password"],
+                "name": user.get("provider_label") or "SIP"}
     if user and sip_global_enabled():
         uname = re.sub(r"\D", "", str(user.get("phone_number") or ""))
         if uname:
@@ -481,6 +488,7 @@ def _db_user(row):
         "phone_number": row["phone_number"] or "",
         "provider": row.get("provider") if row.get("provider") in PROVIDERS else "telnyx",
         "sip_username": row["sip_username"] or "",
+        "sip_password": row.get("sip_password") or "",
         "credential_id": row["credential_id"] or "",
         "plan_name": row["plan_name"] or "",
         "plan_start": row["plan_start"].isoformat() if row["plan_start"] else "",
@@ -687,6 +695,8 @@ CREATE TABLE IF NOT EXISTS public.sip_providers (
 );
 REVOKE ALL ON public.sip_providers FROM anon, authenticated;
 ALTER TABLE public.dialnytics_users ADD COLUMN IF NOT EXISTS sip_provider_id integer;
+-- DialSyx-style explicit SIP login this agent's browser dialer registers with.
+ALTER TABLE public.dialnytics_users ADD COLUMN IF NOT EXISTS sip_password text;
 -- ConnexCS customer this agent's SIP user lives under ("provider" in the UI).
 ALTER TABLE public.dialnytics_users ADD COLUMN IF NOT EXISTS connexcs_customer_id integer;
 ALTER TABLE public.dialnytics_users ADD COLUMN IF NOT EXISTS connexcs_customer_name text;
@@ -781,6 +791,8 @@ def _ensure_accounts_cols():
          "ADD COLUMN IF NOT EXISTS campaigns_enabled boolean NOT NULL DEFAULT false", "campaigns_enabled"),
         ("ALTER TABLE public.dialnytics_users "
          "ADD COLUMN IF NOT EXISTS ai_insights_enabled boolean NOT NULL DEFAULT false", "ai_insights_enabled"),
+        ("ALTER TABLE public.dialnytics_users "
+         "ADD COLUMN IF NOT EXISTS sip_password text", "sip_password"),
     ):
         try:
             with db_connect() as conn:
@@ -1613,11 +1625,12 @@ def customer_detail(request:Request,email:str):
 @app.post('/customers/{email}/agents')
 def customer_add_agent(request: Request, email: str,
     agent_name: str = Form(...), agent_email: str = Form(...), agent_password: str = Form(...),
-    agent_number: str = Form(''),
+    agent_number: str = Form(''), sip_username: str = Form(''), sip_password: str = Form(''),
     feat_campaigns: str = Form(''), feat_messaging: str = Form(''),
     feat_recording: str = Form(''), feat_ai: str = Form('')):
-    """Create a new agent (seat) inside this customer's account. The agent inherits the
-    customer's provider + ConnexCS customer, and gets its own SIP user provisioned."""
+    """Create a new agent (seat) inside this customer's account, DialSyx-style: you enter
+    the SIP Username + SIP Password (from the SIP user you created in ConnexCS) and a caller
+    ID number. The agent's browser dialer registers to the switch with those SIP creds."""
     require_admin(request)
     from urllib.parse import quote
     back = '/customers/' + quote(email, safe='')
@@ -1632,55 +1645,57 @@ def customer_add_agent(request: Request, email: str,
     an = (agent_name or '').strip()
     ae = (agent_email or '').strip().lower()
     num = (agent_number or '').strip()
+    su = (sip_username or '').strip()
+    sp = sip_password or ''
     if not an or '@' not in ae:
         return fail('Valid agent name and email required')
     if len(agent_password) < 12:
-        return fail('Password must be at least 12 characters')
-    if not num or not re.fullmatch(r'\+[1-9][0-9]{7,14}', num):
-        return fail('A valid Caller ID / number is required for the agent')
+        return fail('Login password must be at least 12 characters')
+    if not su or not sp:
+        return fail('SIP Username and SIP Password are required (create the SIP user in ConnexCS first)')
+    if num and not re.fullmatch(r'\+[1-9][0-9]{7,14}', num):
+        return fail('Caller ID must be in +E.164 form, e.g. +12035551234')
     new_id = None
     try:
         with db_connect() as conn:
             with conn.cursor() as cur:
-                cur.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', ('caller-id:' + num,))
+                if num:
+                    cur.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', ('caller-id:' + num,))
                 cur.execute('SELECT id FROM public.dialnytics_users WHERE lower(email)=lower(%s)', (ae,))
                 if cur.fetchone():
                     return fail('That email already exists')
-                cur.execute("""SELECT u.id FROM public.dialnytics_users u
-                    LEFT JOIN public.caller_id_assignments a ON a.user_id=u.id
-                    WHERE a.phone_number=%s OR u.phone_number=%s LIMIT 1""", (num, num))
-                if cur.fetchone():
-                    return fail('That Caller ID is already assigned to another user')
+                if num:
+                    cur.execute("""SELECT u.id FROM public.dialnytics_users u
+                        LEFT JOIN public.caller_id_assignments a ON a.user_id=u.id
+                        WHERE a.phone_number=%s OR u.phone_number=%s LIMIT 1""", (num, num))
+                    if cur.fetchone():
+                        return fail('That Caller ID is already assigned to another user')
                 cur.execute("""INSERT INTO public.dialnytics_users
                     (name,email,password_hash,role,phone_number,plan_name,plan_start,plan_renewal,
                      is_demo,provider,account_id,account_role,user_type,
-                     connexcs_customer_id,connexcs_customer_name,
+                     connexcs_customer_id,connexcs_customer_name,sip_username,sip_password,
                      recording_premium,sms_enabled,campaigns_enabled,ai_insights_enabled)
-                    VALUES (%s,%s,%s,'agent',%s,%s,%s,%s,FALSE,%s,%s,'agent','customer',%s,%s,%s,%s,%s,%s)
+                    VALUES (%s,%s,%s,'agent',%s,%s,%s,%s,FALSE,'echodial',%s,'agent','customer',%s,%s,%s,%s,%s,%s,%s,%s)
                     RETURNING id""",
                     (an, ae, hash_password(agent_password), num,
                      customer.get('plan_name') or '1 USER ACCOUNT', date.today(), date.today()+timedelta(days=30),
-                     customer.get('provider') or 'telnyx', acct,
-                     customer.get('connexcs_customer_id'), customer.get('connexcs_customer_name'),
+                     acct, customer.get('connexcs_customer_id'), customer.get('connexcs_customer_name'),
+                     su, sp,
                      bool(feat_recording), bool(feat_messaging), bool(feat_campaigns), bool(feat_ai)))
                 new_id = cur.fetchone()['id']
-                cur.execute('INSERT INTO public.caller_id_assignments(user_id,phone_number) VALUES (%s,%s) ON CONFLICT DO NOTHING', (new_id, num))
+                if num:
+                    cur.execute('INSERT INTO public.caller_id_assignments(user_id,phone_number) VALUES (%s,%s) ON CONFLICT DO NOTHING', (new_id, num))
     except Exception:
         log.exception('Add agent failed')
         return fail('Could not create the agent — try again')
     refresh_users()
-    # Provision this agent's SIP user in ConnexCS under the customer's ConnexCS customer.
-    if cx.enabled():
-        try:
-            _cx_sync_sip(new_id)
-        except Exception:
-            log.exception('ConnexCS SIP provisioning failed for new agent %s', new_id)
     return RedirectResponse(back + '?agent_ok=1', status_code=303)
 
 
 @app.post('/agents/{agent_id}/update')
 def agent_update(request: Request, agent_id: str, cust_email: str = Form(...),
     name: str = Form(''), new_password: str = Form(''), is_active: str = Form('true'),
+    agent_number: str = Form(''), sip_username: str = Form(''), sip_password: str = Form(''),
     feat_campaigns: str = Form(''), feat_messaging: str = Form(''),
     feat_recording: str = Form(''), feat_ai: str = Form('')):
     require_admin(request)
@@ -1690,6 +1705,10 @@ def agent_update(request: Request, agent_id: str, cust_email: str = Form(...),
         aid = uuid.UUID(agent_id)
     except ValueError:
         return RedirectResponse(back + '?agent_err=' + quote('Invalid agent'), status_code=303)
+    num = (agent_number or '').strip()
+    su = (sip_username or '').strip()
+    if num and not re.fullmatch(r'\+[1-9][0-9]{7,14}', num):
+        return RedirectResponse(back + '?agent_err=' + quote('Caller ID must be in +E.164 form'), status_code=303)
     sets, params = [], []
     if name.strip():
         sets.append('name=%s'); params.append(name.strip())
@@ -1698,14 +1717,34 @@ def agent_update(request: Request, agent_id: str, cust_email: str = Form(...),
     sets.append('sms_enabled=%s'); params.append(bool(feat_messaging))
     sets.append('campaigns_enabled=%s'); params.append(bool(feat_campaigns))
     sets.append('ai_insights_enabled=%s'); params.append(bool(feat_ai))
+    sets.append('phone_number=%s'); params.append(num or None)
+    if su:
+        sets.append('sip_username=%s'); params.append(su)
+    # Only overwrite the SIP password when a new one is typed in (blank = keep current).
+    if (sip_password or '').strip():
+        sets.append('sip_password=%s'); params.append(sip_password)
     if new_password:
         if len(new_password) < 12:
-            return RedirectResponse(back + '?agent_err=' + quote('Password must be at least 12 characters'), status_code=303)
+            return RedirectResponse(back + '?agent_err=' + quote('Login password must be at least 12 characters'), status_code=303)
         sets.append('password_hash=%s'); params.append(hash_password(new_password))
     params.append(aid)
-    with db_connect() as conn:
-        with conn.cursor() as cur:
-            cur.execute("UPDATE public.dialnytics_users SET " + ','.join(sets) + " WHERE id=%s AND role<>'admin'", tuple(params))
+    try:
+        with db_connect() as conn:
+            with conn.cursor() as cur:
+                if num:
+                    cur.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', ('caller-id:' + num,))
+                    cur.execute("""SELECT u.id FROM public.dialnytics_users u
+                        LEFT JOIN public.caller_id_assignments a ON a.user_id=u.id
+                        WHERE (a.phone_number=%s OR u.phone_number=%s) AND u.id<>%s LIMIT 1""", (num, num, aid))
+                    if cur.fetchone():
+                        return RedirectResponse(back + '?agent_err=' + quote('That Caller ID is already assigned to another user'), status_code=303)
+                cur.execute("UPDATE public.dialnytics_users SET " + ','.join(sets) + " WHERE id=%s AND role<>'admin'", tuple(params))
+                cur.execute('DELETE FROM public.caller_id_assignments WHERE user_id=%s', (aid,))
+                if num:
+                    cur.execute('INSERT INTO public.caller_id_assignments(user_id,phone_number) VALUES (%s,%s) ON CONFLICT DO NOTHING', (aid, num))
+    except Exception:
+        log.exception('Agent update failed')
+        return RedirectResponse(back + '?agent_err=' + quote('Could not save the agent'), status_code=303)
     refresh_users()
     return RedirectResponse(back + '?agent_ok=1', status_code=303)
 
