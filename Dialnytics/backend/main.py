@@ -42,6 +42,7 @@ import live_listen as ll  # noqa: E402  (supervisors listen / whisper / join liv
 import twilio_live as tll  # noqa: E402  (same, for Twilio lines via conference coaching)
 import connexcs as cx  # noqa: E402  (ConnexCS API: customers=providers, auto-provision SIP users)
 import campaign_dialer as cd  # noqa: E402  (Twilio campaign auto-dialer: progressive + AMD)
+import connexcs_dialer as cxd  # noqa: E402  (ConnexCS predictive dialer: ScriptForge + Webphone)
 import website_orders as wo  # noqa: E402  (orders from the marketing website)
 import partners as pb  # noqa: E402  (white-label partners: wallet + seats)
 import announcements as an  # noqa: E402  (admin announcements: popup, banner, bell)
@@ -753,7 +754,7 @@ DO $$ BEGIN
     CREATE INDEX IF NOT EXISTS idx_pqi_lead ON public.power_queue_items(lead_id);
   END IF;
 END $$;
-""" + ct.SCHEMA_SQL + rg.SCHEMA_SQL + wo.SCHEMA_SQL + ll.SCHEMA_SQL + tll.SCHEMA_SQL + cd.SCHEMA_SQL + pb.SCHEMA_SQL + an.SCHEMA_SQL + ai.SCHEMA_SQL
+""" + ct.SCHEMA_SQL + rg.SCHEMA_SQL + wo.SCHEMA_SQL + ll.SCHEMA_SQL + tll.SCHEMA_SQL + cd.SCHEMA_SQL + cxd.SCHEMA_SQL + pb.SCHEMA_SQL + an.SCHEMA_SQL + ai.SCHEMA_SQL
 
 def ensure_schema():
     """Idempotent additive migration (same SQL as SUPABASE_MIGRATION_07)."""
@@ -776,6 +777,10 @@ def _ensure_accounts_cols():
          "ADD COLUMN IF NOT EXISTS campaign_dialer boolean NOT NULL DEFAULT false", "campaign_dialer"),
         ("ALTER TABLE public.dn_campaign "
          "ADD COLUMN IF NOT EXISTS lines int NOT NULL DEFAULT 1", "dn_campaign.lines"),
+        ("ALTER TABLE public.dialnytics_users "
+         "ADD COLUMN IF NOT EXISTS campaigns_enabled boolean NOT NULL DEFAULT false", "campaigns_enabled"),
+        ("ALTER TABLE public.dialnytics_users "
+         "ADD COLUMN IF NOT EXISTS ai_insights_enabled boolean NOT NULL DEFAULT false", "ai_insights_enabled"),
     ):
         try:
             with db_connect() as conn:
@@ -1585,11 +1590,145 @@ def customer_detail(request:Request,email:str):
         hybrid_number_ok = bool(number) and number in twilio_number_accounts()
     except Exception:
         hybrid_number_ok = False
+    # Agents (seats) under this customer's account — DialSyx-style.
+    agents = []
+    if c.get('account_id'):
+        with db_connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("""SELECT id, name, email, phone_number, sip_username, is_active, account_role,
+                        recording_premium, sms_enabled, campaigns_enabled, ai_insights_enabled,
+                        connexcs_customer_name
+                    FROM public.dialnytics_users
+                    WHERE account_id=%s AND role<>'admin'
+                    ORDER BY (account_role='owner') DESC, lower(name)""", (c['account_id'],))
+                agents = cur.fetchall()
     return templates.TemplateResponse(request=request,name='customer_detail.html',context={
-        'user':admin,'customer':c,'payments':payments,'costs':costs,
+        'user':admin,'customer':c,'payments':payments,'costs':costs,'agents':agents,
         'payments_json':json.dumps([{'pid':r['pid'],'pkr':float(r['amount_pkr'] or 0),'usd':float(r['amount_usd'] or 0),
                                     'method':r['method'] or '','reference':r['reference'] or ''} for r in payments]).replace('<','\\u003c'),
         'twilio_ready':twilio_enabled(),'hybrid_number_ok':hybrid_number_ok,'cur_line':user_line(c)})
+
+
+# ===================== Agents (seats) under a customer — DialSyx-style =====================
+@app.post('/customers/{email}/agents')
+def customer_add_agent(request: Request, email: str,
+    agent_name: str = Form(...), agent_email: str = Form(...), agent_password: str = Form(...),
+    agent_number: str = Form(''),
+    feat_campaigns: str = Form(''), feat_messaging: str = Form(''),
+    feat_recording: str = Form(''), feat_ai: str = Form('')):
+    """Create a new agent (seat) inside this customer's account. The agent inherits the
+    customer's provider + ConnexCS customer, and gets its own SIP user provisioned."""
+    require_admin(request)
+    from urllib.parse import quote
+    back = '/customers/' + quote(email, safe='')
+
+    def fail(msg):
+        return RedirectResponse(back + '?agent_err=' + quote(msg), status_code=303)
+
+    customer = _customer_data(email)
+    acct = customer.get('account_id')
+    if not acct:
+        return fail('This customer has no account to add agents to')
+    an = (agent_name or '').strip()
+    ae = (agent_email or '').strip().lower()
+    num = (agent_number or '').strip()
+    if not an or '@' not in ae:
+        return fail('Valid agent name and email required')
+    if len(agent_password) < 12:
+        return fail('Password must be at least 12 characters')
+    if not num or not re.fullmatch(r'\+[1-9][0-9]{7,14}', num):
+        return fail('A valid Caller ID / number is required for the agent')
+    new_id = None
+    try:
+        with db_connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', ('caller-id:' + num,))
+                cur.execute('SELECT id FROM public.dialnytics_users WHERE lower(email)=lower(%s)', (ae,))
+                if cur.fetchone():
+                    return fail('That email already exists')
+                cur.execute("""SELECT u.id FROM public.dialnytics_users u
+                    LEFT JOIN public.caller_id_assignments a ON a.user_id=u.id
+                    WHERE a.phone_number=%s OR u.phone_number=%s LIMIT 1""", (num, num))
+                if cur.fetchone():
+                    return fail('That Caller ID is already assigned to another user')
+                cur.execute("""INSERT INTO public.dialnytics_users
+                    (name,email,password_hash,role,phone_number,plan_name,plan_start,plan_renewal,
+                     is_demo,provider,account_id,account_role,user_type,
+                     connexcs_customer_id,connexcs_customer_name,
+                     recording_premium,sms_enabled,campaigns_enabled,ai_insights_enabled)
+                    VALUES (%s,%s,%s,'agent',%s,%s,%s,%s,FALSE,%s,%s,'agent','customer',%s,%s,%s,%s,%s,%s)
+                    RETURNING id""",
+                    (an, ae, hash_password(agent_password), num,
+                     customer.get('plan_name') or '1 USER ACCOUNT', date.today(), date.today()+timedelta(days=30),
+                     customer.get('provider') or 'telnyx', acct,
+                     customer.get('connexcs_customer_id'), customer.get('connexcs_customer_name'),
+                     bool(feat_recording), bool(feat_messaging), bool(feat_campaigns), bool(feat_ai)))
+                new_id = cur.fetchone()['id']
+                cur.execute('INSERT INTO public.caller_id_assignments(user_id,phone_number) VALUES (%s,%s) ON CONFLICT DO NOTHING', (new_id, num))
+    except Exception:
+        log.exception('Add agent failed')
+        return fail('Could not create the agent — try again')
+    refresh_users()
+    # Provision this agent's SIP user in ConnexCS under the customer's ConnexCS customer.
+    if cx.enabled():
+        try:
+            _cx_sync_sip(new_id)
+        except Exception:
+            log.exception('ConnexCS SIP provisioning failed for new agent %s', new_id)
+    return RedirectResponse(back + '?agent_ok=1', status_code=303)
+
+
+@app.post('/agents/{agent_id}/update')
+def agent_update(request: Request, agent_id: str, cust_email: str = Form(...),
+    name: str = Form(''), new_password: str = Form(''), is_active: str = Form('true'),
+    feat_campaigns: str = Form(''), feat_messaging: str = Form(''),
+    feat_recording: str = Form(''), feat_ai: str = Form('')):
+    require_admin(request)
+    from urllib.parse import quote
+    back = '/customers/' + quote(cust_email, safe='')
+    try:
+        aid = uuid.UUID(agent_id)
+    except ValueError:
+        return RedirectResponse(back + '?agent_err=' + quote('Invalid agent'), status_code=303)
+    sets, params = [], []
+    if name.strip():
+        sets.append('name=%s'); params.append(name.strip())
+    sets.append('is_active=%s'); params.append((is_active or 'true') == 'true')
+    sets.append('recording_premium=%s'); params.append(bool(feat_recording))
+    sets.append('sms_enabled=%s'); params.append(bool(feat_messaging))
+    sets.append('campaigns_enabled=%s'); params.append(bool(feat_campaigns))
+    sets.append('ai_insights_enabled=%s'); params.append(bool(feat_ai))
+    if new_password:
+        if len(new_password) < 12:
+            return RedirectResponse(back + '?agent_err=' + quote('Password must be at least 12 characters'), status_code=303)
+        sets.append('password_hash=%s'); params.append(hash_password(new_password))
+    params.append(aid)
+    with db_connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("UPDATE public.dialnytics_users SET " + ','.join(sets) + " WHERE id=%s AND role<>'admin'", tuple(params))
+    refresh_users()
+    return RedirectResponse(back + '?agent_ok=1', status_code=303)
+
+
+@app.post('/agents/{agent_id}/delete')
+def agent_delete(request: Request, agent_id: str, cust_email: str = Form(...)):
+    require_admin(request)
+    from urllib.parse import quote
+    back = '/customers/' + quote(cust_email, safe='')
+    try:
+        aid = uuid.UUID(agent_id)
+    except ValueError:
+        return RedirectResponse(back + '?agent_err=' + quote('Invalid agent'), status_code=303)
+    with db_connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT account_role FROM public.dialnytics_users WHERE id=%s", (aid,))
+            row = cur.fetchone()
+            if row and row['account_role'] == 'owner':
+                return RedirectResponse(back + '?agent_err=' + quote('Cannot delete the account owner'), status_code=303)
+            cur.execute("UPDATE public.dialnytics_users SET is_active=FALSE, phone_number=NULL WHERE id=%s AND role<>'admin'", (aid,))
+            cur.execute("DELETE FROM public.caller_id_assignments WHERE user_id=%s", (aid,))
+    refresh_users()
+    return RedirectResponse(back + '?agent_ok=1', status_code=303)
 
 
 @app.post('/customers/{email}/hybrid')
@@ -4304,6 +4443,42 @@ tll.setup(db=db_connect, tw=_tw_rest, identity_for_user=vh.identity_for_user,
 
 cd.setup(db=db_connect, tw=_tw_rest, base=PUBLIC_BASE_URL, xml_attr=vh.xml_attr)
 
+# --- ConnexCS predictive dialer wiring --------------------------------------
+CONNEXCS_SCRIPT_URL = os.getenv("CONNEXCS_SCRIPT_URL", "").strip()        # originate_api.js script URL
+CONNEXCS_SCRIPT_API_KEY = os.getenv("CONNEXCS_SCRIPT_API_KEY", "").strip()  # apiKey Render sends -> maps to companyId in the script
+CONNEXCS_CLI_DEFAULT = os.getenv("CONNEXCS_CLI_DEFAULT", "").strip()      # fallback caller ID
+CONNEXCS_SCRIPT_SECRET = os.getenv("CONNEXCS_SCRIPT_SECRET", "").strip()  # shared secret: lead_screen.js <-> /connexcs/* callbacks
+
+def _cx_http(method, url, json_body):
+    """JSON POST helper for ConnexCS ScriptForge originate."""
+    status, data = vh.http_json(method, url, body=json_body, timeout=20)
+    if status >= 400:
+        raise vh.ProviderError(f"ConnexCS script {status}: {data}")
+    return data if isinstance(data, dict) else {}
+
+cxd.setup(db=db_connect, http=_cx_http, base=PUBLIC_BASE_URL, cfg={
+    "script_url": CONNEXCS_SCRIPT_URL,
+    "api_key": CONNEXCS_SCRIPT_API_KEY,
+    "cli_default": CONNEXCS_CLI_DEFAULT,
+    "secret": CONNEXCS_SCRIPT_SECRET,
+})
+
+def _ensure_cx_schema():
+    """Create the dn_cx_* tables on their own, so a rollback in the big migration
+    can't leave the ConnexCS dialer without its tables."""
+    try:
+        with db_connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(cxd.SCHEMA_SQL)
+    except Exception:
+        log.exception("ensure dn_cx_ schema failed")
+
+_ensure_cx_schema()
+
+def _account_cx_campaign(account_id):
+    """ConnexCS dialer reuses the same per-company feature flag as the Twilio one."""
+    return _account_campaign(account_id)
+
 def _can_live_team(user, account_id):
     if _is_admin(user):
         return True
@@ -4912,6 +5087,156 @@ def campaign_agent_page(request: Request):
     if not _account_campaign(user.get("account_id")):
         return locked_page(request, user, "Auto Dialer")
     return templates.TemplateResponse(request=request, name="campaign_agent.html", context={"user": user})
+
+
+# ======================= ConnexCS predictive dialer =========================
+def _cx_secret_ok(data):
+    import hmac
+    s = str((data or {}).get("secret") or "")
+    return bool(CONNEXCS_SCRIPT_SECRET) and hmac.compare_digest(s, CONNEXCS_SCRIPT_SECRET)
+
+
+@app.post("/api/cxcampaign/start")
+async def api_cxcampaign_start(request: Request):
+    user = get_current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    if not _is_owner(user):
+        raise HTTPException(status_code=403, detail="Only the company owner can start a campaign")
+    if not has_power(user):
+        raise HTTPException(status_code=402, detail="Campaigns & Power Dialer is an add-on for your plan")
+    if not CONNEXCS_SCRIPT_URL:
+        raise HTTPException(status_code=503, detail="ConnexCS dialer is not configured on the server")
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    cli = (data.get("caller_id") or user.get("phone_number") or CONNEXCS_CLI_DEFAULT or "").strip()
+    if not re.fullmatch(r"\+?[1-9]\d{6,14}", cli or ""):
+        raise HTTPException(status_code=422, detail="A valid caller ID is required")
+    if not cli.startswith("+"):
+        cli = "+" + cli
+    try:
+        lines = max(1, min(int(data.get("lines") or 1), 50))
+    except (TypeError, ValueError):
+        lines = 1
+    with db_connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""SELECT phone, COALESCE(name,'') AS name FROM public.crm_leads
+                WHERE user_id=%s AND phone IS NOT NULL AND phone<>''""", (user["id"],))
+            leads = [(r["phone"], r["name"]) for r in cur.fetchall()]
+    if not leads:
+        raise HTTPException(status_code=422, detail="No leads found — upload leads in CRM first")
+    acct_id = user.get("account_id") or user["id"]
+    if not _account_cx_campaign(acct_id):
+        raise HTTPException(status_code=403, detail="The Auto Dialer is not enabled for your company")
+    camp = await run_in_threadpool(cxd.start, acct_id, user["id"], cli, leads, lines)
+    return JSONResponse({"campaign_id": camp["id"], "leads": len(leads), "lines": lines})
+
+
+@app.post("/api/cxcampaign/stop")
+async def api_cxcampaign_stop(request: Request):
+    user = get_current_user(request)
+    if not user or not _is_owner(user):
+        raise HTTPException(status_code=403, detail="Only the owner can stop a campaign")
+    camp = cxd.active_campaign(user.get("account_id") or user["id"])
+    if camp:
+        await run_in_threadpool(cxd.stop, camp["id"])
+    return JSONResponse({"stopped": True})
+
+
+@app.get("/api/cxcampaign/stats")
+def api_cxcampaign_stats(request: Request):
+    user = get_current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    camp = cxd.active_campaign(user.get("account_id") or user["id"])
+    if not camp:
+        return JSONResponse({"active": False})
+    out = {"active": True, "campaign_id": camp["id"]}
+    out.update(cxd.stats(camp["id"]))
+    return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/cxcampaign/agent/ready")
+async def api_cxcampaign_agent_ready(request: Request):
+    user = get_current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    acct = user.get("account_id") or user["id"]
+    if not _account_cx_campaign(acct):
+        return JSONResponse({"ready": False, "enabled": False})
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    dest = (data.get("dest") or "").strip()
+    return JSONResponse(await run_in_threadpool(cxd.agent_ready_now, acct, user["id"], dest),
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/cxcampaign/agent/offline")
+def api_cxcampaign_agent_offline(request: Request):
+    user = get_current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    cxd.agent_offline(user["id"])
+    return JSONResponse({"ok": True})
+
+
+@app.get("/api/cxcampaign/agent/state")
+def api_cxcampaign_agent_state(request: Request):
+    user = get_current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    return JSONResponse(cxd.agent_state(user["id"]), headers={"Cache-Control": "no-store"})
+
+
+@app.post("/connexcs/claim-agent")
+async def connexcs_claim_agent(request: Request):
+    """Called by lead_screen.js when a live human answers. Returns a free agent's
+    bridge dest, or {} if none (the script then hangs up the abandoned call)."""
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    if not _cx_secret_ok(data):
+        raise HTTPException(status_code=403, detail="forbidden")
+    try:
+        lead_id = int(data.get("leadId"))
+        camp_id = int(data.get("campaignId"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail="leadId/campaignId required")
+    agent = await run_in_threadpool(cxd.claim_agent, None, camp_id, lead_id)
+    return JSONResponse(agent or {})
+
+
+@app.post("/connexcs/lead-event")
+async def connexcs_lead_event(request: Request):
+    """Outcome reporting from lead_screen.js (answered / machine / dropped /
+    completed / bridge_failed)."""
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    if not _cx_secret_ok(data):
+        raise HTTPException(status_code=403, detail="forbidden")
+    try:
+        lead_id = int(data.get("leadId"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail="leadId required")
+    await run_in_threadpool(cxd.lead_event, lead_id, data.get("event"), data)
+    return JSONResponse({"ok": True})
+
+
+@app.get("/cx-campaign-agent", response_class=HTMLResponse)
+def cx_campaign_agent_page(request: Request):
+    user = get_current_user(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=302)
+    if not _account_cx_campaign(user.get("account_id")):
+        return locked_page(request, user, "Auto Dialer (ConnexCS)")
+    return templates.TemplateResponse(request=request, name="cx_campaign_agent.html", context={"user": user})
 
 
 def _twilio_group_ring_twiml(gid, users, logs):
