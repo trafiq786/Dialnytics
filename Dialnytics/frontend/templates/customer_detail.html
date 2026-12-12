@@ -159,71 +159,97 @@ if(!manualMode){document.getElementById('numLabel').textContent = 'Available ' +
   if ((provider.selectedOptions[0] || {}).dataset && provider.selectedOptions[0].dataset.manual === '1') applyMode(); else load();
 })();
 </script>
+<style>
+  .ag-chip{background:#1f2937;padding:2px 8px;border-radius:10px;font-size:11px;margin:1px;display:inline-block}
+  dialog.ag-modal{border:none;border-radius:16px;max-width:420px;width:92%;background:#0f172a;color:#e5e7eb;padding:0;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+  dialog.ag-modal::backdrop{background:rgba(2,6,23,.65)}
+  dialog.ag-modal .ag-body{padding:22px}
+  dialog.ag-modal h3{margin:0}
+  dialog.ag-modal .ag-x{background:none;border:none;color:#94a3b8;font-size:22px;cursor:pointer;line-height:1}
+  dialog.ag-modal .ag-checks label{display:block;padding:4px 0}
+</style>
 <section class="cm-card" id="agents" style="margin-bottom:16px">
-  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
     <h2 style="margin:0">Agents (seats)</h2>
-    <span class="cm-muted">{{ agents|length }} agent(s) in this account</span>
+    <div style="display:flex;align-items:center;gap:12px">
+      <span class="cm-muted">{{ agents|length }} agent(s)</span>
+      <button type="button" class="cm-btn" onclick="document.getElementById('ag-add').showModal()">+ Add Agent</button>
+    </div>
   </div>
   {% if request.query_params.get('agent_ok') %}<p style="color:#34d399;margin:8px 0">✓ Saved.</p>{% endif %}
   {% if request.query_params.get('agent_err') %}<p style="color:#f87171;margin:8px 0">{{ request.query_params.get('agent_err') }}</p>{% endif %}
-  <div class="cm-scroll" style="margin-top:10px"><table class="cm-table">
-    <tr><th>Agent</th><th>SIP user</th><th>Number</th><th>Features</th><th>Status</th><th></th></tr>
+  <div class="cm-scroll" style="margin-top:12px"><table class="cm-table">
+    <tr><th>Agent</th><th>Number</th><th>Features</th><th>Status</th><th></th></tr>
     {% for a in agents %}
     <tr>
       <td><strong>{{ a.name }}</strong><br><small class="cm-muted">{{ a.email }}</small>{% if a.account_role=='owner' %} <small class="cm-muted">· owner</small>{% endif %}</td>
-      <td>{{ a.sip_username or '—' }}</td>
       <td>{{ a.phone_number or '—' }}</td>
       <td style="line-height:1.9">
-        {% if a.campaigns_enabled %}<span style="background:#1f2937;color:#93c5fd;padding:2px 8px;border-radius:10px;font-size:11px;margin:1px">Campaigns</span>{% endif %}
-        {% if a.sms_enabled %}<span style="background:#1f2937;color:#86efac;padding:2px 8px;border-radius:10px;font-size:11px;margin:1px">Messaging</span>{% endif %}
-        {% if a.recording_premium %}<span style="background:#1f2937;color:#fcd34d;padding:2px 8px;border-radius:10px;font-size:11px;margin:1px">Recording</span>{% endif %}
-        {% if a.ai_insights_enabled %}<span style="background:#1f2937;color:#c4b5fd;padding:2px 8px;border-radius:10px;font-size:11px;margin:1px">AI</span>{% endif %}
+        {% if a.campaigns_enabled %}<span class="ag-chip" style="color:#93c5fd">Campaigns</span>{% endif %}
+        {% if a.sms_enabled %}<span class="ag-chip" style="color:#86efac">Messaging</span>{% endif %}
+        {% if a.recording_premium %}<span class="ag-chip" style="color:#fcd34d">Recording</span>{% endif %}
+        {% if a.ai_insights_enabled %}<span class="ag-chip" style="color:#c4b5fd">AI</span>{% endif %}
         {% if not (a.campaigns_enabled or a.sms_enabled or a.recording_premium or a.ai_insights_enabled) %}<span class="cm-muted">—</span>{% endif %}
       </td>
       <td>{% if a.is_active %}<span style="color:#34d399">Active</span>{% else %}<span style="color:#f87171">Disabled</span>{% endif %}</td>
-      <td style="white-space:nowrap">
-        <details><summary class="cm-btn cm-btn-alt" style="padding:6px 12px;cursor:pointer">Edit</summary>
-          <form method="post" action="/agents/{{ a.id }}/update" style="margin-top:8px;min-width:230px">
-            <input type="hidden" name="cust_email" value="{{ customer.email }}">
-            <div class="cm-field"><label>Name</label><input name="name" value="{{ a.name }}"></div>
-            <div class="cm-field"><label>New password (blank = keep)</label><input type="password" name="new_password" minlength="12" autocomplete="new-password"></div>
-            <label><input type="checkbox" name="feat_campaigns" value="1" {% if a.campaigns_enabled %}checked{% endif %}> Campaigns</label><br>
-            <label><input type="checkbox" name="feat_messaging" value="1" {% if a.sms_enabled %}checked{% endif %}> Messaging</label><br>
-            <label><input type="checkbox" name="feat_recording" value="1" {% if a.recording_premium %}checked{% endif %}> Recording</label><br>
-            <label><input type="checkbox" name="feat_ai" value="1" {% if a.ai_insights_enabled %}checked{% endif %}> AI Insights</label><br>
-            <div class="cm-field" style="margin-top:6px"><label>Status</label><select name="is_active"><option value="true" {% if a.is_active %}selected{% endif %}>Active</option><option value="false" {% if not a.is_active %}selected{% endif %}>Disabled</option></select></div>
-            <button class="cm-btn" type="submit">Save agent</button>
-          </form>
-        </details>
-        {% if a.account_role != 'owner' %}
-        <form method="post" action="/agents/{{ a.id }}/delete" style="display:inline" onsubmit="return confirm('Disable this agent?')">
-          <input type="hidden" name="cust_email" value="{{ customer.email }}">
-          <button class="cm-btn cm-btn-alt" style="color:#f87171;padding:6px 12px" type="submit">Delete</button>
-        </form>
-        {% endif %}
-      </td>
+      <td style="white-space:nowrap"><button type="button" class="cm-btn cm-btn-alt" style="padding:6px 14px" onclick="document.getElementById('ag-{{ a.id }}').showModal()">Edit</button></td>
     </tr>
     {% else %}
-    <tr><td colspan="6" class="cm-muted">No agents yet.</td></tr>
+    <tr><td colspan="5" class="cm-muted">No agents yet.</td></tr>
     {% endfor %}
   </table></div>
-  <details style="margin-top:14px">
-    <summary class="cm-btn" style="display:inline-block;cursor:pointer">+ Add Agent</summary>
-    <form method="post" action="/customers/{{ customer.email|urlencode }}/agents" style="margin-top:10px;max-width:430px">
-      <div class="cm-field"><label>Agent Name</label><input name="agent_name" required></div>
-      <div class="cm-field"><label>Login Email</label><input type="email" name="agent_email" required></div>
-      <div class="cm-field"><label>Password (min 12 chars)</label><input type="password" name="agent_password" minlength="12" required autocomplete="new-password"></div>
-      <div class="cm-field"><label>Caller ID / Number (E.164)</label><input name="agent_number" placeholder="+1XXXXXXXXXX" required></div>
-      <p class="cm-muted" style="font-size:12px;margin:6px 0 2px">Features:</p>
-      <label><input type="checkbox" name="feat_campaigns" value="1"> Campaigns (auto-dialer)</label><br>
-      <label><input type="checkbox" name="feat_messaging" value="1"> Messaging (SMS)</label><br>
-      <label><input type="checkbox" name="feat_recording" value="1"> Recording</label><br>
-      <label><input type="checkbox" name="feat_ai" value="1"> AI Insights</label><br>
-      <button class="cm-btn" type="submit" style="margin-top:10px">Create Agent</button>
-      <p class="cm-muted" style="font-size:12px;margin-top:8px">SIP user auto-created in ConnexCS under this customer (username = number digits, password = global SIP password).</p>
-    </form>
-  </details>
 </section>
+
+{% for a in agents %}
+<dialog id="ag-{{ a.id }}" class="ag-modal">
+  <form method="post" action="/agents/{{ a.id }}/update" class="ag-body">
+    <input type="hidden" name="cust_email" value="{{ customer.email }}">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+      <h3>Edit agent</h3>
+      <button type="button" class="ag-x" onclick="document.getElementById('ag-{{ a.id }}').close()">×</button>
+    </div>
+    <div class="cm-field"><label>Name</label><input name="name" value="{{ a.name }}"></div>
+    <div class="cm-field"><label>New password (blank = keep)</label><input type="password" name="new_password" minlength="12" autocomplete="new-password"></div>
+    <div class="ag-checks" style="margin:10px 0">
+      <label><input type="checkbox" name="feat_campaigns" value="1" {% if a.campaigns_enabled %}checked{% endif %}> Campaigns</label>
+      <label><input type="checkbox" name="feat_messaging" value="1" {% if a.sms_enabled %}checked{% endif %}> Messaging</label>
+      <label><input type="checkbox" name="feat_recording" value="1" {% if a.recording_premium %}checked{% endif %}> Recording</label>
+      <label><input type="checkbox" name="feat_ai" value="1" {% if a.ai_insights_enabled %}checked{% endif %}> AI Insights</label>
+    </div>
+    <div class="cm-field"><label>Status</label><select name="is_active"><option value="true" {% if a.is_active %}selected{% endif %}>Active</option><option value="false" {% if not a.is_active %}selected{% endif %}>Disabled</option></select></div>
+    <div style="display:flex;gap:8px;margin-top:16px;align-items:center">
+      <button class="cm-btn" type="submit">Save</button>
+      <button type="button" class="cm-btn cm-btn-alt" onclick="document.getElementById('ag-{{ a.id }}').close()">Cancel</button>
+      {% if a.account_role != 'owner' %}
+      <button type="submit" formaction="/agents/{{ a.id }}/delete" class="cm-btn cm-btn-alt" style="color:#f87171;margin-left:auto" onclick="return confirm('Disable this agent?')">Delete</button>
+      {% endif %}
+    </div>
+  </form>
+</dialog>
+{% endfor %}
+
+<dialog id="ag-add" class="ag-modal">
+  <form method="post" action="/customers/{{ customer.email|urlencode }}/agents" class="ag-body">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+      <h3>Add agent</h3>
+      <button type="button" class="ag-x" onclick="document.getElementById('ag-add').close()">×</button>
+    </div>
+    <div class="cm-field"><label>Agent Name</label><input name="agent_name" required></div>
+    <div class="cm-field"><label>Login Email</label><input type="email" name="agent_email" required></div>
+    <div class="cm-field"><label>Password (min 12 chars)</label><input type="password" name="agent_password" minlength="12" required autocomplete="new-password"></div>
+    <div class="cm-field"><label>Caller ID / Number (E.164)</label><input name="agent_number" placeholder="+1XXXXXXXXXX" required></div>
+    <div class="ag-checks" style="margin:10px 0">
+      <label><input type="checkbox" name="feat_campaigns" value="1"> Campaigns</label>
+      <label><input type="checkbox" name="feat_messaging" value="1"> Messaging</label>
+      <label><input type="checkbox" name="feat_recording" value="1"> Recording</label>
+      <label><input type="checkbox" name="feat_ai" value="1"> AI Insights</label>
+    </div>
+    <div style="display:flex;gap:8px;margin-top:16px">
+      <button class="cm-btn" type="submit">Create Agent</button>
+      <button type="button" class="cm-btn cm-btn-alt" onclick="document.getElementById('ag-add').close()">Cancel</button>
+    </div>
+  </form>
+</dialog>
 
 <div class="cm-grid"><section class="cm-card"><h2>Business & Account Details</h2><form method="post" action="/customers/{{ customer.email|urlencode }}/update"><div class="cm-field"><label>Customer / Business Name</label><input name="name" value="{{ customer.name }}" required></div><div class="cm-field"><label>Login Email (read-only)</label><input value="{{ customer.email }}" readonly></div><div class="cm-field"><label>Plan</label><input name="plan_name" value="{{ customer.plan_name or '' }}"></div><div class="cm-field"><label>Paid Price / Monthly Revenue (PKR)</label><input name="monthly_amount" type="number" min="0" value="{{ customer.last_paid_amount or 0 }}"></div><div class="cm-field"><label>Renewal Date</label><input name="plan_renewal" type="date" value="{{ customer.plan_renewal or '' }}"></div><div class="cm-field"><label>Account Status</label><select name="is_active"><option value="true" {% if customer.is_active %}selected{% endif %}>Active</option><option value="false" {% if not customer.is_active %}selected{% endif %}>Disabled</option></select></div><div class="cm-field"><label>Contact Name</label><input name="contact_name" value="{{ customer.contact_name or '' }}"></div><div class="cm-field"><label>Contact Phone / WhatsApp</label><input name="contact_phone" value="{{ customer.contact_phone or '' }}"></div><div class="cm-field"><label>Address</label><input name="contact_address" value="{{ customer.contact_address or '' }}"></div><div class="cm-field"><label>Notes</label><textarea name="customer_notes" rows="3">{{ customer.customer_notes or '' }}</textarea></div><div class="cm-field"><label>New Password (leave blank to keep unchanged)</label><input type="password" name="new_password" minlength="12" autocomplete="new-password"></div><button class="cm-btn">Save Changes</button></form></section>
 <section><div class="cm-card"><h2>Renewal & Payments</h2><p>Collected to date: <strong>PKR {{ '{:,.0f}'.format(customer.collected or 0) }}</strong></p><p>Last payment: {{ customer.last_payment_at or '—' }}</p><h3>Record Payment</h3><form method="post" action="/customers/{{ customer.email|urlencode }}/payment"><div class="cm-field"><label>Amount (PKR)</label><input type="number" name="amount" min="0" value="0"></div><div class="cm-field"><label>Amount (USD)</label><input type="number" name="amount_usd" min="0" step="0.01" placeholder="e.g. 29.00"></div><div class="cm-field"><label>Payment Method</label><input name="method" value="Manual"></div><div class="cm-field"><label>Reference</label><input name="reference"></div><button class="cm-btn">Record Payment</button></form></div><div class="cm-card cm-scroll"><h2>Payment History</h2><table class="cm-table"><tr><th>Date</th><th>PKR</th><th>USD</th><th>Method</th><th>Status</th><th></th></tr>{% for payment in payments %}<tr><td>{{ payment.paid_at or '—' }}</td><td>{% if payment.amount_pkr %}PKR {{ '{:,.0f}'.format(payment.amount_pkr) }}{% else %}—{% endif %}</td><td>{% if payment.amount_usd %}${{ '{:,.2f}'.format(payment.amount_usd) }}{% else %}—{% endif %}</td><td>{{ payment.method or '—' }}{% if payment.reference %}<small> {{ payment.reference }}</small>{% endif %}</td><td>{{ payment.status }}</td><td style="white-space:nowrap"><button type="button" class="cm-btn cm-btn-alt" style="padding:7px 12px" data-pay-edit="{{ loop.index0 }}">Edit</button></td></tr>{% else %}<tr><td colspan="6">No payments</td></tr>{% endfor %}</table></div><div class="cm-card"><h3>Delete Customer</h3><p class="cm-muted">Disables login and releases Caller ID. Payment history stays available.</p><form action="/users/delete" method="post" onsubmit="return confirm('Disable this customer?')"><input type="hidden" name="email" value="{{ customer.email }}"><button class="cm-btn cm-btn-alt" style="color:#f87171">Delete / Disable Customer</button></form></div></section></div>
