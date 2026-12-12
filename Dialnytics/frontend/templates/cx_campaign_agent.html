@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% block title %}Auto Dialer (ConnexCS) — Dialnytics{% endblock %}
+{% block content %}
+<div class="module-head">
+  <div><div class="eyebrow">AUTO DIALER · CONNEXCS</div><h1>ConnexCS Dialer</h1>
+  <p class="muted">Server over-dials your CRM leads through ConnexCS. ScriptForge screens each call — voicemail and no-answers are skipped; only live humans bridge to a free agent on the Webphone.</p></div>
+  <a class="module-btn" href="/crm">Manage CRM leads →</a>
+</div>
+
+{% if user.account_role == 'owner' or user.role == 'admin' %}
+<div class="module-card" id="ownerPanel">
+  <h2>Campaign (owner)</h2>
+  <div class="module-toolbar">
+    <label>Caller ID<input id="campCli" type="text" placeholder="+XXXXXXXXXXX" value="{{ user.phone_number or '' }}"></label>
+    <label>Lines (calls at once)<input id="campLines" type="number" min="1" max="50" step="1" value="10" style="width:90px"></label>
+    <button type="button" class="module-btn primary" id="campStart">Start campaign</button>
+    <button type="button" class="module-btn danger" id="campStop">Stop</button>
+  </div>
+  <div class="module-stats" style="margin-top:8px">
+    <div class="module-stat"><small>Status</small><strong id="cStatus">—</strong></div>
+    <div class="module-stat"><small>Total leads</small><strong id="cTotal">0</strong></div>
+    <div class="module-stat"><small>Human answered</small><strong id="cHuman">0</strong></div>
+    <div class="module-stat"><small>On call now</small><strong id="cConn">0</strong></div>
+    <div class="module-stat"><small>Voicemail/machine</small><strong id="cMachine">0</strong></div>
+    <div class="module-stat"><small>No answer</small><strong id="cNoans">0</strong></div>
+    <div class="module-stat"><small>Remaining</small><strong id="cPending">0</strong></div>
+    <div class="module-stat"><small>Agents</small><strong id="cAgents">—</strong></div>
+  </div>
+  <p class="module-feedback" id="campMsg" role="status"></p>
+</div>
+{% endif %}
+
+<div class="module-card" id="agentPanel" style="margin-top:14px">
+  <h2>Agent</h2>
+  <p class="muted">Keep your ConnexCS Webphone (or SIP softphone) registered on your extension, enter that extension below, then Go Ready. When a live person answers, the call is bridged to your extension automatically.</p>
+  <div class="module-toolbar">
+    <label>Your ConnexCS extension / SIP (bridge dest)<input id="agentDest" type="text" placeholder="e.g. 100  or  sip:100@yourpop"></label>
+    <button type="button" class="module-btn primary" id="goReady">Go Ready</button>
+    <button type="button" class="module-btn" id="goOffline" disabled>Go Offline</button>
+  </div>
+  <!-- ⚠ Optional: embed the ConnexCS Webphone widget here once its SDK token proxy
+       is set up on the server. Until then agents keep their ConnexCS Webphone/softphone
+       open separately and just register readiness through this panel. -->
+  <div id="cxWebphoneSlot"></div>
+  <p class="module-feedback" id="agentMsg" role="status">Not ready.</p>
+</div>
+
+<script>
+(function(){
+  const $=(id)=>document.getElementById(id);
+  const owner = {{ 'true' if (user.account_role == 'owner' or user.role == 'admin') else 'false' }};
+  let ready=false;
+  const setAgent=(t)=>{ $('agentMsg').textContent=t; };
+  const msg=(t)=>{ if($('campMsg')) $('campMsg').textContent=t; };
+
+  // Remember the agent's extension locally for convenience.
+  try { const d=localStorage.getItem('cxAgentDest'); if(d) $('agentDest').value=d; } catch(e){}
+
+  async function postReady(){
+    const dest=($('agentDest').value||'').trim();
+    try{ localStorage.setItem('cxAgentDest', dest); }catch(e){}
+    try{
+      return await (await fetch('/api/cxcampaign/agent/ready',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dest})})).json();
+    }catch(e){ return {}; }
+  }
+  function reflectReady(rr){
+    if(rr && rr.enabled===false){ setAgent('Auto Dialer is not enabled for your company.'); return; }
+    if(rr && rr.error==='no_dest'){ setAgent('Enter your ConnexCS extension first.'); return; }
+    if(rr && rr.campaign===false){ setAgent('Ready — waiting for the owner to start the campaign…'); return; }
+    setAgent('Ready — waiting for a connected call…');
+  }
+
+  $('goReady').onclick=async()=>{
+    const dest=($('agentDest').value||'').trim();
+    if(!dest){ setAgent('Enter your ConnexCS extension first.'); return; }
+    ready=true; $('goReady').disabled=true; $('goOffline').disabled=false;
+    reflectReady(await postReady());
+  };
+  $('goOffline').onclick=async()=>{
+    ready=false; $('goReady').disabled=false; $('goOffline').disabled=true;
+    setAgent('Not ready.');
+    try{ await fetch('/api/cxcampaign/agent/offline',{method:'POST'}); }catch(e){}
+  };
+
+  async function pollAgent(){
+    if(!ready) return;
+    try{
+      const s=await (await fetch('/api/cxcampaign/agent/state',{cache:'no-store'})).json();
+      if(s.on_call){ setAgent('On call: '+(s.name? (s.name+' — '):'' )+(s.number||'')); return; }
+      if(s.state==='ready'){ setAgent('Ready — waiting for a connected call…'); }
+      else { /* offline/unregistered: self-heal so going ready before Start works */ reflectReady(await postReady()); }
+    }catch(e){}
+  }
+
+  if(owner){
+    $('campStart').onclick=async()=>{
+      msg('Starting…');
+      const cli=($('campCli').value||'').trim();
+      const lines=Math.max(1,Math.min(parseInt($('campLines').value||'10',10)||10,50));
+      try{
+        const r=await fetch('/api/cxcampaign/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({caller_id:cli,lines})});
+        const d=await r.json();
+        if(!r.ok){ msg('✗ '+(d.detail||'failed')); return; }
+        msg('✓ Campaign started — '+d.leads+' leads, '+d.lines+' lines at once. Agents should Go Ready.');
+      }catch(e){ msg('✗ '+e); }
+    };
+    $('campStop').onclick=async()=>{ if(!confirm('Stop the campaign?'))return; await fetch('/api/cxcampaign/stop',{method:'POST'}); msg('Stopped.'); };
+    async function pollStats(){
+      try{
+        const s=await (await fetch('/api/cxcampaign/stats',{cache:'no-store'})).json();
+        if(!s.active){ $('cStatus').textContent='Not running'; return; }
+        $('cStatus').textContent='Running'; $('cTotal').textContent=s.total; $('cHuman').textContent=s.answered_human;
+        $('cConn').textContent=s.connected; $('cMachine').textContent=s.machine; $('cNoans').textContent=s.noanswer;
+        $('cPending').textContent=s.pending;
+        const ag=s.agents||{}; $('cAgents').textContent=(ag.ready||0)+' ready · '+(ag.on_call||0)+' on call · '+(s.dialing||0)+' dialing';
+        if(s.dropped){ msg('⚠ '+s.dropped+' answered call(s) dropped — all agents were busy. Add agents or lower Lines.'); }
+      }catch(e){}
+    }
+    setInterval(pollStats,2500); pollStats();
+  }
+  setInterval(pollAgent,2000);
+})();
+</script>{% endblock %}

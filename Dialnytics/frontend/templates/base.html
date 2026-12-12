@@ -98,6 +98,7 @@
                     {% if has_power(user) %}<a href="/power-dialer" class="{% if request.url.path == '/power-dialer' %}active{% endif %}"><span class="ni">⚡</span><span>Power Dialer</span></a>{% endif %}
                     {% if has_power(user) %}<a href="/campaigns" class="{% if request.url.path == '/campaigns' %}active{% endif %}"><span class="ni">📣</span><span>Campaigns</span></a>{% endif %}
                     {% if user.provider == 'twilio' and account_campaign(user) %}<a href="/campaign-agent" class="{% if request.url.path == '/campaign-agent' %}active{% endif %}"><span class="ni">🤖</span><span>Auto Dialer</span></a>{% endif %}
+                    {% if account_campaign(user) %}<a href="/cx-campaign-agent" class="{% if request.url.path == '/cx-campaign-agent' %}active{% endif %}"><span class="ni">📞</span><span>Auto Dialer (ConnexCS)</span></a>{% endif %}
                     {% if has_power(user) %}<a href="/follow-ups" class="{% if request.url.path == '/follow-ups' %}active{% endif %}"><span class="ni">⚑</span><span>Follow-ups</span></a>{% endif %}
                     <a href="/scripts" class="{% if request.url.path == '/scripts' %}active{% endif %}"><span class="ni">📄</span><span>Script</span></a>
                     {% if not brand_active %}<a href="/billing" class="{% if request.url.path == '/billing' %}active{% endif %}"><span class="ni">▭</span><span>Billing</span></a>{% endif %}
