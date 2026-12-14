@@ -1591,19 +1591,56 @@ def _customer_data(email):
 
 @app.get('/customers', response_class=HTMLResponse)
 def customers_page(request: Request):
+    """Customers = one row per company (its owner). Stat cards + payment-record banner."""
     admin=require_admin(request)
     with db_connect() as conn:
         with conn.cursor() as cur:
-            cur.execute("""SELECT u.name,u.email,u.plan_name,u.phone_number,u.last_paid_amount,
-                u.plan_renewal,u.is_active,u.is_demo,u.created_at,u.account_role,
-                acc.id AS account_id, acc.name AS account_name,
-                (SELECT count(*) FROM public.caller_id_assignments a WHERE a.user_id=u.id) AS numbers
-                FROM public.dialnytics_users u
-                LEFT JOIN public.dialnytics_accounts acc ON acc.id=u.account_id
-                WHERE u.role <> 'admin' AND u.user_type='customer'
-                ORDER BY acc.name NULLS LAST, u.account_role DESC, u.created_at DESC""")
+            cur.execute("""WITH base AS (
+                    SELECT u.*, ROW_NUMBER() OVER (PARTITION BY COALESCE(u.account_id::text,u.id::text)
+                        ORDER BY (u.account_role='owner') DESC, u.created_at) AS rn
+                    FROM public.dialnytics_users u
+                    WHERE u.role <> 'admin' AND u.user_type='customer')
+                SELECT b.id,b.name,b.email,b.plan_name,b.phone_number,b.last_paid_amount,b.plan_renewal,
+                    b.is_active,b.is_demo,b.created_at,b.account_role,b.contact_name,b.contact_phone,
+                    acc.id AS account_id, acc.name AS account_name,
+                    COALESCE(ag.n,1) AS agents,
+                    COALESCE(nm.n,0) AS numbers,
+                    lp.amount_pkr AS lp_pkr, lp.amount_usd AS lp_usd, lp.paid_at AS lp_at,
+                    COALESCE(cl.n,0) AS calls30, COALESCE(cl.secs,0) AS secs30
+                FROM base b
+                LEFT JOIN public.dialnytics_accounts acc ON acc.id=b.account_id
+                LEFT JOIN LATERAL (SELECT count(*) AS n FROM public.dialnytics_users x
+                    WHERE x.account_id=b.account_id AND x.is_active AND x.role<>'admin') ag ON b.account_id IS NOT NULL
+                LEFT JOIN LATERAL (SELECT count(DISTINCT a.phone_number) AS n FROM public.caller_id_assignments a
+                    JOIN public.dialnytics_users x ON x.id=a.user_id
+                    WHERE (b.account_id IS NOT NULL AND x.account_id=b.account_id) OR x.id=b.id) nm ON TRUE
+                LEFT JOIN LATERAL (SELECT p.amount_pkr,p.amount_usd,p.paid_at FROM public.payments p
+                    JOIN public.dialnytics_users x ON x.id=p.user_id
+                    WHERE p.status='paid' AND ((b.account_id IS NOT NULL AND x.account_id=b.account_id) OR x.id=b.id)
+                    ORDER BY p.paid_at DESC NULLS LAST LIMIT 1) lp ON TRUE
+                LEFT JOIN LATERAL (SELECT count(*) AS n, COALESCE(sum(c.duration_seconds),0) AS secs
+                    FROM public.calls c JOIN public.dialnytics_users x ON x.id=c.user_id
+                    WHERE c.created_at >= now() - interval '30 days'
+                      AND ((b.account_id IS NOT NULL AND x.account_id=b.account_id) OR x.id=b.id)) cl ON TRUE
+                WHERE b.rn=1
+                ORDER BY lower(COALESCE(acc.name,b.name))""")
             customers=cur.fetchall()
-    return templates.TemplateResponse(request=request,name='customers.html',context={'user':admin,'customers':customers,'today':date.today()})
+            cur.execute("""SELECT
+                (SELECT count(*) FROM public.calls c JOIN public.dialnytics_users u ON u.id=c.user_id
+                    WHERE u.role<>'admin' AND u.user_type='customer'
+                    AND c.created_at >= date_trunc('month', now())) AS calls_this,
+                (SELECT count(*) FROM public.calls c JOIN public.dialnytics_users u ON u.id=c.user_id
+                    WHERE u.role<>'admin' AND u.user_type='customer'
+                    AND c.created_at >= date_trunc('month', now()) - interval '1 month'
+                    AND c.created_at < date_trunc('month', now())) AS calls_last,
+                (SELECT count(*) FROM public.dialnytics_users WHERE role<>'admin' AND user_type='customer'
+                    AND is_active AND created_at < date_trunc('month', now())) AS users_last""")
+            st=cur.fetchone() or {}
+    total_agents=sum(int(c['agents'] or 0) for c in customers)
+    stats={'customers':len(customers),'agents':total_agents,
+           'calls_this':int(st.get('calls_this') or 0),'calls_last':int(st.get('calls_last') or 0),
+           'new_month':sum(1 for c in customers if c['created_at'] and c['created_at'].date().replace(day=1)==date.today().replace(day=1))}
+    return templates.TemplateResponse(request=request,name='customers.html',context={'user':admin,'customers':customers,'stats':stats,'today':date.today()})
 
 
 @app.get('/customers/{email}', response_class=HTMLResponse)
@@ -1636,8 +1673,34 @@ def customer_detail(request:Request,email:str):
                     WHERE account_id=%s AND role<>'admin'
                     ORDER BY (account_role='owner') DESC, lower(name)""", (c['account_id'],))
                 agents = cur.fetchall()
+    # Numbers held by this customer's users (account-wide), for the Numbers tab.
+    numbers = []
+    try:
+        with db_connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("""SELECT DISTINCT n.phone_number, u.name AS assigned_name, u.email AS assigned_email,
+                        u.provider, u.is_active
+                    FROM (SELECT user_id, phone_number FROM public.caller_id_assignments
+                          UNION SELECT id, phone_number FROM public.dialnytics_users
+                          WHERE phone_number IS NOT NULL AND phone_number<>'') n
+                    JOIN public.dialnytics_users u ON u.id=n.user_id
+                    WHERE u.role<>'admin' AND (u.id=%s OR (%s::uuid IS NOT NULL AND u.account_id=%s::uuid))
+                    ORDER BY n.phone_number""", (c['id'], c.get('account_id'), c.get('account_id')))
+                numbers = cur.fetchall()
+    except Exception:
+        log.exception('Customer numbers lookup failed')
+    company_name = ''
+    if c.get('account_id'):
+        try:
+            with db_connect() as conn:
+                with conn.cursor() as cur:
+                    cur.execute('SELECT name FROM public.dialnytics_accounts WHERE id=%s', (c['account_id'],))
+                    r = cur.fetchone()
+                    company_name = (r or {}).get('name') or ''
+        except Exception:
+            log.exception('Company name lookup failed')
     return templates.TemplateResponse(request=request,name='customer_detail.html',context={
-        'user':admin,'customer':c,'payments':payments,'costs':costs,'agents':agents,
+        'user':admin,'customer':c,'payments':payments,'costs':costs,'agents':agents,'numbers':numbers,'company_name':company_name,'today':date.today(),
         'payments_json':json.dumps([{'pid':r['pid'],'pkr':float(r['amount_pkr'] or 0),'usd':float(r['amount_usd'] or 0),
                                     'method':r['method'] or '','reference':r['reference'] or ''} for r in payments]).replace('<','\\u003c'),
         'twilio_ready':twilio_enabled(),'hybrid_number_ok':hybrid_number_ok,'cur_line':user_line(c)})

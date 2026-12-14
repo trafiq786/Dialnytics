@@ -1,28 +1,136 @@
 {% extends "base.html" %}{% block title %}Customer — Dialnytics{% endblock %}{% block content %}<style>
 .cm-head{display:flex;justify-content:space-between;align-items:center;margin:12px 0 24px;gap:15px}.cm-head h1{font-size:27px;margin:0}.cm-muted{color:var(--text-secondary,#8893a9)}.cm-card{background:var(--surface,#1b2030);border:1px solid var(--border,#31384b);border-radius:17px;padding:24px;margin-bottom:18px;color:var(--text-primary,#eaf0ff)}.cm-table{width:100%;border-collapse:collapse}.cm-table th{text-align:left;font-size:11px;letter-spacing:.07em;text-transform:uppercase;color:var(--text-secondary,#8893a9);padding:14px}.cm-table td{padding:15px 14px;border-top:1px solid var(--border,#31384b)}.cm-table small{display:block;color:var(--text-secondary,#8893a9);margin-top:4px}.cm-pill{display:inline-block;padding:5px 10px;border-radius:30px;background:rgba(106,90,242,.14);color:#a995ff;font-size:12px;font-weight:700}.cm-ok{color:#10b981;background:rgba(16,185,129,.12)}.cm-warn{color:#f59e0b;background:rgba(245,158,11,.12)}.cm-danger{color:#f87171;background:rgba(248,113,113,.12)}.cm-btn{background:#635cf4;color:white;border:0;border-radius:9px;padding:11px 17px;text-decoration:none;display:inline-block;cursor:pointer;font-weight:600}.cm-btn-alt{background:var(--surface-secondary,#242b3d);color:var(--text-primary,#eef);border:1px solid var(--border,#394155)}.cm-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}.cm-field{display:flex;flex-direction:column;gap:7px;margin-bottom:15px}.cm-field label{font-size:12px;color:var(--text-secondary,#9da7bb)}.cm-field input,.cm-field select,.cm-field textarea{background:var(--surface-secondary,#252c3d);color:var(--text-primary,#f5f7ff);border:1px solid var(--border,#394155);border-radius:9px;padding:12px;width:100%;box-sizing:border-box}.cm-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.cm-metric{background:var(--surface-secondary,#252c3d);border-radius:12px;padding:18px}.cm-metric strong{display:block;font-size:20px}.cm-metric small{color:var(--text-secondary,#99a5bb)}.cm-hero{background:linear-gradient(105deg,#10172b,#302268,#162a55);color:white;border-radius:18px;padding:24px;margin-bottom:20px}.cm-overlay{position:fixed;inset:0;background:#0008;z-index:200;display:none}.cm-overlay.open{display:block}.cm-drawer{position:fixed;right:0;top:0;bottom:0;width:min(440px,100vw);overflow:auto;background:var(--surface,#1c2436);color:var(--text-primary,#fff);z-index:201;padding:25px;box-sizing:border-box;transform:translateX(100%);transition:transform .2s;border-left:1px solid var(--border,#394155)}.cm-drawer.open{transform:translateX(0)}.cm-actions{display:flex;flex-wrap:wrap;gap:9px}.cm-actions form{display:inline}.cm-scroll{overflow:auto}.cm-drawer .cm-metrics{grid-template-columns:repeat(2,1fr)}@media(max-width:850px){.cm-grid,.cm-metrics{grid-template-columns:1fr 1fr}.cm-table{min-width:760px}}@media(max-width:550px){.cm-grid,.cm-metrics{grid-template-columns:1fr}}
 </style>
-<div class="cm-head"><a href="/customers">← All Customers</a><div class="cm-actions"><a class="cm-btn" href="/customers/{{ customer.email|urlencode }}/recordings">🎙 Recordings</a><a class="cm-btn" href="/invoices/new?customer={{ customer.email|urlencode }}">Create Invoice</a><a class="cm-btn cm-btn-alt" href="/invoices">Invoices</a></div></div>
-<div class="cm-hero"><h1>{{ customer.name }}</h1><p>{{ customer.email }}</p><div class="cm-metrics">{% if customer.collected_usd and customer.collected_usd|float > 0 %}<div class="cm-metric"><strong>${{ '{:,.2f}'.format(customer.collected_usd|float) }} ≈ Rs. {{ '{:,.0f}'.format((customer.collected|float)) }}</strong><small>Paid in USD · shown in PKR</small></div>{% endif %}<div class="cm-metric"><strong>{{ 'Unlimited' if customer.sms_credits is none else customer.sms_credits }}</strong><small>SMS left</small></div><div class="cm-metric"><strong>{{ customer.phone_number or '—' }}</strong><small>Caller ID</small></div><div class="cm-metric"><strong>{{ customer.calls_month }}</strong><small>Calls (plan cycle)</small></div><div class="cm-metric"><strong>{{ (customer.talk_seconds or 0)//60 }}m</strong><small>Talk Time (plan cycle)</small></div><div class="cm-metric"><strong>{{ customer.plan_renewal or '—' }}</strong><small>Next Renewal</small></div></div><p class="cm-muted" style="margin:12px 0 0;font-size:12px">Usage period: {{ customer.cycle_start }} → {{ customer.cycle_end }} (30 days from plan start / last renewal; resets on renewal)</p></div>
-{% if request.query_params.get('saved') %}<p class="cm-pill cm-ok">Customer updated</p>{% endif %}
-{% if request.query_params.get('number_updated') %}<p class="cm-pill cm-ok">Caller ID updated successfully.</p>{% endif %}
-{% if request.query_params.get('msg') %}<p class="cm-pill cm-ok">{{ request.query_params.get('msg') }}</p>{% endif %}
-{% if request.query_params.get('err') %}<p class="cm-pill cm-danger">{{ request.query_params.get('err') }}</p>{% endif %}
+<link rel="stylesheet" href="/static/css/admin-ui.css?v=1">
 {% set prov = customer.provider or 'telnyx' %}
-{% if costs %}
-<section class="cm-card">
-  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
-    <div><h2 style="margin:0">Estimated Provider Cost</h2>
-    <p class="cm-muted" style="margin:6px 0 0;font-size:13px">Based on this customer's calls and the per-country {{ provider_label(customer) }} rates (each call priced by the country it went to). Change rates in Settings.</p></div>
-    <span class="dn-pill {{ prov }}">{{ prov|capitalize }}</span>
+{% set label = company_name or customer.name %}{% set parts = label.split() %}
+{% set ini = ((parts[0][0] ~ (parts[1][0] if parts|length > 1 else (parts[0][1] if parts[0]|length > 1 else '')))|upper) if parts else '?' %}
+{% if not customer.is_active %}{% set st = 'disabled' %}{% elif customer.is_demo %}{% set st = 'demo' %}{% elif customer.plan_renewal and customer.plan_renewal < today %}{% set st = 'expired' %}{% else %}{% set st = 'active' %}{% endif %}
+{% set pill = {'active':'ok','demo':'warn','expired':'bad','disabled':'bad'}[st] %}
+{% set secs = customer.talk_seconds or 0 %}
+{% set nums = numbers|map(attribute='phone_number')|unique|list %}
+<div class="ac-page">
+<p class="ac-crumb"><a href="/customers">‹ All customers</a></p>
+{% if request.query_params.get('saved') %}<div class="ac-flash ok">Customer updated.</div>{% endif %}
+{% if request.query_params.get('number_updated') %}<div class="ac-flash ok">Caller ID updated successfully.</div>{% endif %}
+{% if request.query_params.get('payment') %}<div class="ac-flash ok">Payment recorded.</div>{% endif %}
+{% if request.query_params.get('agent_ok') %}<div class="ac-flash ok">Agent saved.</div>{% endif %}
+{% if request.query_params.get('msg') %}<div class="ac-flash ok">{{ request.query_params.get('msg') }}</div>{% endif %}
+{% if request.query_params.get('err') %}<div class="ac-flash bad">{{ request.query_params.get('err') }}</div>{% endif %}
+{% if request.query_params.get('agent_err') %}<div class="ac-flash bad">{{ request.query_params.get('agent_err') }}</div>{% endif %}
+
+<section class="ac-hero">
+ <div class="ac-hero-top">
+  <span class="ac-av lg c{{ (label|length) % 5 + 1 }}">{{ ini }}</span>
+  <div class="grow"><h1>{{ customer.name }} <span class="ac-pill {{ pill }}">{{ st|capitalize }}</span></h1>
+   <div class="sub">{{ customer.email }}{% if company_name and company_name != customer.name %} · {{ company_name }}{% endif %} · {{ customer.plan_name or 'No plan' }}</div></div>
+  <div class="ac-actions">
+   <a class="ac-btn" href="/customers/{{ customer.email|urlencode }}/recordings">🎙 Recordings</a>
+   <a class="ac-btn" href="/invoices/new?customer={{ customer.email|urlencode }}">Create invoice</a>
+   <button type="button" class="ac-btn primary" data-goto="payments">Record payment</button>
   </div>
-  <div class="cm-metrics" style="margin-top:16px">
-    {% for key,label in [('today','Today'),('week','This Week'),('month','This Plan Cycle')] %}
-    <div class="cm-metric"><small>{{ label }}</small><strong>${{ '%.2f'|format(costs[key].usd) }}</strong><small style="display:block">≈ Rs. {{ '{:,.0f}'.format(costs[key].pkr) }} · {{ costs[key].calls }} calls</small><small style="display:block">↙ In {{ costs[key].in_min }} min · ↗ Out {{ costs[key].out_min }} min</small></div>
-    {% endfor %}
-    <div class="cm-metric"><small>Margin this plan cycle</small><strong>Rs. {{ '{:,.0f}'.format(((customer.last_paid_amount or 0)|float) - costs.month.pkr) }}</strong><small>Paid price minus est. cost ({{ customer.cycle_start }} → {{ customer.cycle_end }})</small></div>
-  </div>
+ </div>
+ <div class="ac-tiles">
+  <div class="ac-tile"><b>{{ agents|length }}</b><small>Agents</small></div>
+  <div class="ac-tile"><b>{{ nums|length }}</b><small>Numbers</small></div>
+  <div class="ac-tile"><b>{{ customer.calls_month }}</b><small>Calls this cycle</small></div>
+  <div class="ac-tile"><b>{% if secs >= 3600 %}{{ secs // 3600 }}h {{ (secs % 3600) // 60 }}m{% else %}{{ secs // 60 }}m {{ secs % 60 }}s{% endif %}</b><small>Talk time</small></div>
+  <div class="ac-tile"><b>PKR {{ '{:,.0f}'.format(customer.collected or 0) }}</b><small>Collected{% if customer.collected_usd and customer.collected_usd|float > 0 %} · ${{ '{:,.2f}'.format(customer.collected_usd|float) }}{% endif %}</small></div>
+  <div class="ac-tile"><b>{{ customer.plan_renewal.strftime('%-d %b %Y') if customer.plan_renewal else '—' }}</b><small>Next renewal</small></div>
+ </div>
 </section>
-{% endif %}
+
+<nav class="ac-tabs" id="acTabs" role="tablist">
+ <button class="ac-tab on" data-tab="overview" role="tab">Overview</button>
+ <button class="ac-tab" data-tab="agents" role="tab">Agents <i>({{ agents|length }})</i></button>
+ <button class="ac-tab" data-tab="numbers" role="tab">Numbers <i>({{ nums|length }})</i></button>
+ <button class="ac-tab" data-tab="provisioning" role="tab">Account &amp; Provisioning</button>
+ <button class="ac-tab" data-tab="plan" role="tab">Plan &amp; Billing</button>
+ <button class="ac-tab" data-tab="payments" role="tab">Payments <i>({{ payments|length }})</i></button>
+ <button class="ac-tab" data-tab="notes" role="tab">Notes</button>
+</nav>
+
+<form id="custForm" method="post" action="/customers/{{ customer.email|urlencode }}/update"></form>
+
+<!-- ============ OVERVIEW ============ -->
+<div class="ac-pane on" id="pane-overview">
+ <div class="ac-grid2">
+  <section class="ac-panel"><div class="ac-phead"><span class="ico">🛡</span><div class="grow"><h2>Business details</h2></div></div>
+   <div class="ac-kvrow"><span>Business name</span><div><input form="custForm" name="name" value="{{ customer.name }}" required></div></div>
+   <div class="ac-kvrow"><span>Account status</span><div><select form="custForm" name="is_active"><option value="true" {% if customer.is_active %}selected{% endif %}>Active</option><option value="false" {% if not customer.is_active %}selected{% endif %}>Disabled</option></select></div></div>
+   <div class="ac-kvrow"><span>Company</span><div>{% if customer.account_id %}<a href="/companies/{{ customer.account_id }}">{{ company_name or 'Company' }}</a>{% else %}—{% endif %}</div></div>
+   <div class="ac-kvrow"><span>Customer since</span><div>{{ customer.created_at.strftime('%b %-d, %Y') if customer.created_at else '—' }}</div></div>
+   <div class="ac-kvrow"><span>Calling provider</span><div>{{ provider_label(customer) }}</div></div>
+   <div class="ac-kvrow"><span>Customer ID</span><div style="font-size:11.5px;color:var(--text-muted)">{{ customer.id }}</div></div>
+   <button class="ac-btn primary sm" type="submit" form="custForm">Save changes</button>
+  </section>
+  <section class="ac-panel"><div class="ac-phead"><span class="ico">📞</span><div class="grow"><h2>Contact information</h2></div></div>
+   <div class="ac-kvrow"><span>Contact name</span><div><input form="custForm" name="contact_name" value="{{ customer.contact_name or '' }}"></div></div>
+   <div class="ac-kvrow"><span>Contact phone</span><div><input form="custForm" name="contact_phone" value="{{ customer.contact_phone or '' }}" placeholder="Phone / WhatsApp"></div></div>
+   <div class="ac-kvrow"><span>Address</span><div><input form="custForm" name="contact_address" value="{{ customer.contact_address or '' }}"></div></div>
+   <div class="ac-kvrow"><span>Login email</span><div>{{ customer.email }}</div></div>
+   <div class="ac-kvrow"><span>New password</span><div><input form="custForm" type="password" name="new_password" minlength="12" autocomplete="new-password" placeholder="Leave blank to keep unchanged"></div></div>
+   <p class="ac-note" style="margin:6px 0 10px">Only fill in the password to change this customer's login password (min 12 characters). Their sessions are signed out.</p>
+   <button class="ac-btn primary sm" type="submit" form="custForm">Save changes</button>
+  </section>
+ </div>
+ <section class="ac-panel"><div class="ac-phead"><span class="ico">🎧</span><div class="grow"><h2>Agents ({{ agents|length }})</h2></div><button type="button" class="ac-btn sm" data-goto="agents">View all agents →</button></div>
+  <div class="ac-tablewrap"><table class="ac-table" style="min-width:600px"><thead><tr><th>Agent</th><th>Number</th><th>Status</th></tr></thead><tbody>
+  {% for a in agents[:5] %}<tr><td><div class="ac-who"><span class="ac-av">{{ (a.name or '?')[:2]|upper }}</span><div><b>{{ a.name }}</b><small>{{ a.email }}</small></div></div></td><td>{{ a.phone_number or '—' }}</td><td>{% if a.is_active %}<span class="ac-pill ok">Active</span>{% else %}<span class="ac-pill bad">Disabled</span>{% endif %}</td></tr>{% else %}<tr><td colspan="3" class="ac-empty">No agents yet.</td></tr>{% endfor %}
+  </tbody></table></div></section>
+ <section class="ac-panel"><div class="ac-phead"><span class="ico">☎</span><div class="grow"><h2>Numbers ({{ nums|length }})</h2></div><button type="button" class="ac-btn sm" data-goto="numbers">View all numbers →</button></div>
+  <div class="ac-tablewrap"><table class="ac-table" style="min-width:600px"><thead><tr><th>Phone number</th><th>Provider</th><th>Assigned to</th></tr></thead><tbody>
+  {% for n in numbers[:5] %}<tr><td><b>{{ n.phone_number }}</b></td><td>{{ (n.provider or '—')|capitalize }}</td><td>{{ n.assigned_name }}</td></tr>{% else %}<tr><td colspan="3" class="ac-empty">No numbers assigned.</td></tr>{% endfor %}
+  </tbody></table></div></section>
+</div>
+
+<!-- ============ AGENTS ============ -->
+<div class="ac-pane" id="pane-agents">
+ <section class="ac-panel">
+  <div class="ac-phead"><span class="ico">🎧</span><div class="grow"><h2>Agents ({{ agents|length }})</h2><p>Manage this customer's agents and their feature access. Edit an agent's details in a pop-up.</p></div><button type="button" class="ac-btn primary" onclick="document.getElementById('ag-add').showModal()">＋ Add agent</button></div>
+  {% set n_active = agents|selectattr('is_active')|list|length %}
+  <div class="ac-sub">
+   <div class="ac-stat"><span class="ico b">👥</span><div><small>Total agents</small><b>{{ agents|length }}</b></div></div>
+   <div class="ac-stat"><span class="ico g">✔</span><div><small>Active agents</small><b>{{ n_active }}</b></div></div>
+   <div class="ac-stat"><span class="ico v">⏺</span><div><small>Recording enabled</small><b>{{ agents|selectattr('recording_premium')|list|length }}</b></div></div>
+   <div class="ac-stat"><span class="ico b">📊</span><div><small>AI insights enabled</small><b>{{ agents|selectattr('ai_insights_enabled')|list|length }}</b></div></div>
+   <div class="ac-stat"><span class="ico g">📋</span><div><small>Campaign access</small><b>{{ agents|selectattr('campaigns_enabled')|list|length }}</b></div></div>
+  </div>
+  <div class="ac-filters"><label class="ac-search"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3-3"/></svg><input id="agSearch" type="search" placeholder="Search agents by name or email…" autocomplete="off"></label>
+   <select class="ac-select" id="agStatus"><option value="">All statuses</option><option value="1">Active</option><option value="0">Disabled</option></select></div>
+  <div class="ac-tablewrap"><table class="ac-table" id="agTable"><thead><tr><th>Agent</th><th>Number</th><th style="text-align:center">Campaigns</th><th style="text-align:center">Messaging</th><th style="text-align:center">Recording</th><th style="text-align:center">AI insights</th><th>Status</th><th style="text-align:right">Actions</th></tr></thead><tbody>
+  {% for a in agents %}<tr data-s="{{ (a.name ~ ' ' ~ a.email)|lower|e }}" data-a="{{ 1 if a.is_active else 0 }}">
+   <td><div class="ac-who"><span class="ac-av c{{ loop.index % 5 + 1 }}">{{ (a.name or '?')[:2]|upper }}</span><div><b>{{ a.name }}</b><small>{{ a.email }}{% if a.account_role=='owner' %} · owner{% endif %}</small></div></div></td>
+   <td>{{ a.phone_number or '—' }}</td>
+   <td style="text-align:center"><label class="ac-tgl ro"><input type="checkbox" disabled {% if a.campaigns_enabled %}checked{% endif %}><i></i></label></td>
+   <td style="text-align:center"><label class="ac-tgl ro"><input type="checkbox" disabled {% if a.sms_enabled %}checked{% endif %}><i></i></label></td>
+   <td style="text-align:center"><label class="ac-tgl ro"><input type="checkbox" disabled {% if a.recording_premium %}checked{% endif %}><i></i></label></td>
+   <td style="text-align:center"><label class="ac-tgl ro"><input type="checkbox" disabled {% if a.ai_insights_enabled %}checked{% endif %}><i></i></label></td>
+   <td>{% if a.is_active %}<span class="ac-pill ok">Active</span>{% else %}<span class="ac-pill bad">Disabled</span>{% endif %}</td>
+   <td style="text-align:right"><button type="button" class="ac-btn sm" onclick="document.getElementById('ag-{{ a.id }}').showModal()">Edit</button></td></tr>
+  {% else %}<tr><td colspan="8" class="ac-empty">No agents yet.</td></tr>{% endfor %}
+  </tbody></table></div>
+ </section>
+</div>
+
+<!-- ============ NUMBERS ============ -->
+<div class="ac-pane" id="pane-numbers">
+ <section class="ac-panel">
+  <div class="ac-phead"><span class="ico">☎</span><div class="grow"><h2>Account numbers</h2><p>Phone numbers and caller IDs held by this customer's users.</p></div><button type="button" class="ac-btn primary" data-goto="provisioning">Change number / provider</button></div>
+  {% set shared = [] %}{% for nn in nums %}{% if numbers|selectattr('phone_number','equalto',nn)|list|length > 1 %}{% set _ = shared.append(nn) %}{% endif %}{% endfor %}
+  <div class="ac-sub">
+   <div class="ac-stat"><span class="ico b">☎</span><div><small>Total numbers</small><b>{{ nums|length }}</b></div></div>
+   <div class="ac-stat"><span class="ico g">✔</span><div><small>Assigned to agents</small><b>{{ nums|length }}</b></div></div>
+   <div class="ac-stat"><span class="ico v">⇄</span><div><small>Shared numbers</small><b>{{ shared|length }}</b></div></div>
+  </div>
+  <div class="ac-tablewrap"><table class="ac-table" style="min-width:680px"><thead><tr><th>Phone number</th><th>Provider</th><th>Assigned to</th><th>Status</th><th style="text-align:right">Actions</th></tr></thead><tbody>
+  {% for n in numbers %}<tr><td><b>{{ n.phone_number }}</b></td><td><span class="ac-pill plan">{{ (n.provider or '—')|capitalize }}</span></td><td>{{ n.assigned_name }}<small style="display:block;color:var(--text-muted)">{{ n.assigned_email }}</small></td><td>{% if n.is_active %}<span class="ac-pill ok">Assigned</span>{% else %}<span class="ac-pill mute">Inactive</span>{% endif %}</td><td style="text-align:right"><button type="button" class="ac-btn sm" onclick="navigator.clipboard&&navigator.clipboard.writeText('{{ n.phone_number }}')">Copy</button></td></tr>{% else %}<tr><td colspan="5" class="ac-empty">No numbers yet. Use Account &amp; Provisioning to assign one.</td></tr>{% endfor %}
+  </tbody></table></div>
+ </section>
+</div>
+
+<!-- ============ PROVISIONING ============ -->
+<div class="ac-pane" id="pane-provisioning">
 <section class="cm-card" style="margin-bottom:18px">
   <h2>Calling Provider &amp; Number</h2>
   <p class="cm-muted">Current: <strong>{{ customer.phone_number or 'Not assigned' }}</strong> on <span class="dn-pill {{ prov }}">{{ provider_label(customer) }}</span></p>
@@ -159,6 +267,69 @@ if(!manualMode){document.getElementById('numLabel').textContent = 'Available ' +
   if ((provider.selectedOptions[0] || {}).dataset && provider.selectedOptions[0].dataset.manual === '1') applyMode(); else load();
 })();
 </script>
+</div>
+
+<!-- ============ PLAN & BILLING ============ -->
+<div class="ac-pane" id="pane-plan">
+ <section class="ac-panel"><div class="ac-phead"><span class="ico">🗓</span><div class="grow"><h2>Plan &amp; billing</h2><p>Plan, monthly price and renewal date.</p></div></div>
+  <div class="ac-grid2">
+   <div>
+    <div class="ac-kvrow"><span>Plan</span><div><input form="custForm" name="plan_name" value="{{ customer.plan_name or '' }}" placeholder="e.g. US 1 User"></div></div>
+    <div class="ac-kvrow"><span>Monthly revenue (PKR)</span><div><input form="custForm" name="monthly_amount" type="number" min="0" value="{{ customer.last_paid_amount or 0 }}"></div></div>
+    <div class="ac-kvrow"><span>Renewal date</span><div><input form="custForm" name="plan_renewal" type="date" value="{{ customer.plan_renewal or '' }}"></div></div>
+   </div>
+   <div>
+    <div class="ac-kvrow"><span>Billing cycle</span><div>{{ customer.cycle_start }} → {{ customer.cycle_end }}</div></div>
+    <div class="ac-kvrow"><span>Agent seats</span><div>{{ agents|length }}</div></div>
+    <div class="ac-kvrow"><span>Last payment</span><div>{{ customer.last_payment_at.strftime('%-d %b %Y') if customer.last_payment_at else '—' }}</div></div>
+   </div>
+  </div>
+  <button class="ac-btn primary sm" type="submit" form="custForm">Save plan</button>
+ </section>
+{% if costs %}
+<section class="cm-card">
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
+    <div><h2 style="margin:0">Estimated Provider Cost</h2>
+    <p class="cm-muted" style="margin:6px 0 0;font-size:13px">Based on this customer's calls and the per-country {{ provider_label(customer) }} rates (each call priced by the country it went to). Change rates in Settings.</p></div>
+    <span class="dn-pill {{ prov }}">{{ prov|capitalize }}</span>
+  </div>
+  <div class="cm-metrics" style="margin-top:16px">
+    {% for key,label in [('today','Today'),('week','This Week'),('month','This Plan Cycle')] %}
+    <div class="cm-metric"><small>{{ label }}</small><strong>${{ '%.2f'|format(costs[key].usd) }}</strong><small style="display:block">≈ Rs. {{ '{:,.0f}'.format(costs[key].pkr) }} · {{ costs[key].calls }} calls</small><small style="display:block">↙ In {{ costs[key].in_min }} min · ↗ Out {{ costs[key].out_min }} min</small></div>
+    {% endfor %}
+    <div class="cm-metric"><small>Margin this plan cycle</small><strong>Rs. {{ '{:,.0f}'.format(((customer.last_paid_amount or 0)|float) - costs.month.pkr) }}</strong><small>Paid price minus est. cost ({{ customer.cycle_start }} → {{ customer.cycle_end }})</small></div>
+  </div>
+</section>
+{% endif %}
+</div>
+
+<!-- ============ PAYMENTS ============ -->
+<div class="ac-pane" id="pane-payments">
+ <div class="ac-grid2">
+  <section class="ac-panel"><div class="ac-phead"><span class="ico">💳</span><div class="grow"><h2>Record payment</h2><p>Collected to date: <b>PKR {{ '{:,.0f}'.format(customer.collected or 0) }}</b>{% if customer.collected_usd and customer.collected_usd|float > 0 %} · ${{ '{:,.2f}'.format(customer.collected_usd|float) }}{% endif %}</p></div></div>
+   <form method="post" action="/customers/{{ customer.email|urlencode }}/payment">
+    <div class="ac-row2"><div class="ac-f"><label>Amount (PKR)</label><div class="ac-money"><span>Rs.</span><input type="number" name="amount" min="0" value="0"></div></div>
+    <div class="ac-f"><label>Amount (USD)</label><div class="ac-money"><span>$</span><input type="number" name="amount_usd" min="0" step="0.01" placeholder="e.g. 29.00"></div></div></div>
+    <div class="ac-row2"><div class="ac-f"><label>Payment method</label><input name="method" value="Manual"></div><div class="ac-f"><label>Reference</label><input name="reference"></div></div>
+    <button class="ac-btn primary" type="submit">Record payment</button>
+   </form></section>
+  <section class="ac-panel"><div class="ac-phead"><span class="ico">🧾</span><div class="grow"><h2>Payment history</h2><p>{{ payments|length }} record{{ '' if payments|length == 1 else 's' }}</p></div></div>
+   <div class="ac-tablewrap"><table class="ac-table" style="min-width:520px"><thead><tr><th>Date</th><th>PKR</th><th>USD</th><th>Method</th><th>Status</th><th></th></tr></thead><tbody>
+   {% for payment in payments %}<tr><td>{{ payment.paid_at.strftime('%-d %b %Y') if payment.paid_at else '—' }}</td><td>{% if payment.amount_pkr %}PKR {{ '{:,.0f}'.format(payment.amount_pkr) }}{% else %}—{% endif %}</td><td>{% if payment.amount_usd %}${{ '{:,.2f}'.format(payment.amount_usd) }}{% else %}—{% endif %}</td><td>{{ payment.method or '—' }}{% if payment.reference %}<small style="display:block;color:var(--text-muted)">{{ payment.reference }}</small>{% endif %}</td><td><span class="ac-pill {{ 'ok' if payment.status == 'paid' else 'warn' }}">{{ payment.status }}</span></td><td style="text-align:right"><button type="button" class="ac-btn sm" data-pay-edit="{{ loop.index0 }}">Edit</button></td></tr>{% else %}<tr><td colspan="6" class="ac-empty">No payments yet.</td></tr>{% endfor %}
+   </tbody></table></div></section>
+ </div>
+</div>
+
+<!-- ============ NOTES ============ -->
+<div class="ac-pane" id="pane-notes">
+ <section class="ac-panel"><div class="ac-phead"><span class="ico">📝</span><div class="grow"><h2>Notes</h2><p>Internal notes, visible to admins only.</p></div></div>
+  <div class="ac-f"><textarea form="custForm" name="customer_notes" rows="6" placeholder="Website, what they use it for, special arrangements…">{{ customer.customer_notes or '' }}</textarea></div>
+  <button class="ac-btn primary sm" type="submit" form="custForm">Save notes</button></section>
+ <section class="ac-panel" style="border-color:rgba(248,113,113,.35)"><div class="ac-phead"><span class="ico" style="background:rgba(248,113,113,.15);color:#fca5a5">⚠</span><div class="grow"><h2>Delete customer</h2><p>Disables login and releases the Caller ID. Payment history stays available.</p></div></div>
+  <form action="/users/delete" method="post" onsubmit="return confirm('Disable this customer?')"><input type="hidden" name="email" value="{{ customer.email }}"><button class="ac-btn danger" type="submit">Delete / disable customer</button></form></section>
+</div>
+</div>
+
 <style>
   .ag-chip{background:#1f2937;padding:2px 8px;border-radius:10px;font-size:11px;margin:1px;display:inline-block}
   dialog.ag-modal{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);margin:0;border:none;border-radius:16px;max-width:420px;width:92%;max-height:90vh;overflow:auto;background:#0f172a;color:#e5e7eb;padding:0;box-shadow:0 20px 60px rgba(0,0,0,.5)}
@@ -168,38 +339,6 @@ if(!manualMode){document.getElementById('numLabel').textContent = 'Available ' +
   dialog.ag-modal .ag-x{background:none;border:none;color:#94a3b8;font-size:22px;cursor:pointer;line-height:1}
   dialog.ag-modal .ag-checks label{display:block;padding:4px 0}
 </style>
-<section class="cm-card" id="agents" style="margin-bottom:16px">
-  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
-    <h2 style="margin:0">Agents (seats)</h2>
-    <div style="display:flex;align-items:center;gap:12px">
-      <span class="cm-muted">{{ agents|length }} agent(s)</span>
-      <button type="button" class="cm-btn" onclick="document.getElementById('ag-add').showModal()">+ Add Agent</button>
-    </div>
-  </div>
-  {% if request.query_params.get('agent_ok') %}<p style="color:#34d399;margin:8px 0">✓ Saved.</p>{% endif %}
-  {% if request.query_params.get('agent_err') %}<p style="color:#f87171;margin:8px 0">{{ request.query_params.get('agent_err') }}</p>{% endif %}
-  <div class="cm-scroll" style="margin-top:12px"><table class="cm-table">
-    <tr><th>Agent</th><th>Number</th><th>Features</th><th>Status</th><th></th></tr>
-    {% for a in agents %}
-    <tr>
-      <td><strong>{{ a.name }}</strong><br><small class="cm-muted">{{ a.email }}</small>{% if a.account_role=='owner' %} <small class="cm-muted">· owner</small>{% endif %}</td>
-      <td>{{ a.phone_number or '—' }}</td>
-      <td style="line-height:1.9">
-        {% if a.campaigns_enabled %}<span class="ag-chip" style="color:#93c5fd">Campaigns</span>{% endif %}
-        {% if a.sms_enabled %}<span class="ag-chip" style="color:#86efac">Messaging</span>{% endif %}
-        {% if a.recording_premium %}<span class="ag-chip" style="color:#fcd34d">Recording</span>{% endif %}
-        {% if a.ai_insights_enabled %}<span class="ag-chip" style="color:#c4b5fd">AI</span>{% endif %}
-        {% if not (a.campaigns_enabled or a.sms_enabled or a.recording_premium or a.ai_insights_enabled) %}<span class="cm-muted">—</span>{% endif %}
-      </td>
-      <td>{% if a.is_active %}<span style="color:#34d399">Active</span>{% else %}<span style="color:#f87171">Disabled</span>{% endif %}</td>
-      <td style="white-space:nowrap"><button type="button" class="cm-btn cm-btn-alt" style="padding:6px 14px" onclick="document.getElementById('ag-{{ a.id }}').showModal()">Edit</button></td>
-    </tr>
-    {% else %}
-    <tr><td colspan="5" class="cm-muted">No agents yet.</td></tr>
-    {% endfor %}
-  </table></div>
-</section>
-
 {% for a in agents %}
 <dialog id="ag-{{ a.id }}" class="ag-modal">
   <form method="post" action="/agents/{{ a.id }}/update" class="ag-body">
@@ -255,9 +394,6 @@ if(!manualMode){document.getElementById('numLabel').textContent = 'Available ' +
     </div>
   </form>
 </dialog>
-
-<div class="cm-grid"><section class="cm-card"><h2>Business & Account Details</h2><form method="post" action="/customers/{{ customer.email|urlencode }}/update"><div class="cm-field"><label>Customer / Business Name</label><input name="name" value="{{ customer.name }}" required></div><div class="cm-field"><label>Login Email (read-only)</label><input value="{{ customer.email }}" readonly></div><div class="cm-field"><label>Plan</label><input name="plan_name" value="{{ customer.plan_name or '' }}"></div><div class="cm-field"><label>Paid Price / Monthly Revenue (PKR)</label><input name="monthly_amount" type="number" min="0" value="{{ customer.last_paid_amount or 0 }}"></div><div class="cm-field"><label>Renewal Date</label><input name="plan_renewal" type="date" value="{{ customer.plan_renewal or '' }}"></div><div class="cm-field"><label>Account Status</label><select name="is_active"><option value="true" {% if customer.is_active %}selected{% endif %}>Active</option><option value="false" {% if not customer.is_active %}selected{% endif %}>Disabled</option></select></div><div class="cm-field"><label>Contact Name</label><input name="contact_name" value="{{ customer.contact_name or '' }}"></div><div class="cm-field"><label>Contact Phone / WhatsApp</label><input name="contact_phone" value="{{ customer.contact_phone or '' }}"></div><div class="cm-field"><label>Address</label><input name="contact_address" value="{{ customer.contact_address or '' }}"></div><div class="cm-field"><label>Notes</label><textarea name="customer_notes" rows="3">{{ customer.customer_notes or '' }}</textarea></div><div class="cm-field"><label>New Password (leave blank to keep unchanged)</label><input type="password" name="new_password" minlength="12" autocomplete="new-password"></div><button class="cm-btn">Save Changes</button></form></section>
-<section><div class="cm-card"><h2>Renewal & Payments</h2><p>Collected to date: <strong>PKR {{ '{:,.0f}'.format(customer.collected or 0) }}</strong></p><p>Last payment: {{ customer.last_payment_at or '—' }}</p><h3>Record Payment</h3><form method="post" action="/customers/{{ customer.email|urlencode }}/payment"><div class="cm-field"><label>Amount (PKR)</label><input type="number" name="amount" min="0" value="0"></div><div class="cm-field"><label>Amount (USD)</label><input type="number" name="amount_usd" min="0" step="0.01" placeholder="e.g. 29.00"></div><div class="cm-field"><label>Payment Method</label><input name="method" value="Manual"></div><div class="cm-field"><label>Reference</label><input name="reference"></div><button class="cm-btn">Record Payment</button></form></div><div class="cm-card cm-scroll"><h2>Payment History</h2><table class="cm-table"><tr><th>Date</th><th>PKR</th><th>USD</th><th>Method</th><th>Status</th><th></th></tr>{% for payment in payments %}<tr><td>{{ payment.paid_at or '—' }}</td><td>{% if payment.amount_pkr %}PKR {{ '{:,.0f}'.format(payment.amount_pkr) }}{% else %}—{% endif %}</td><td>{% if payment.amount_usd %}${{ '{:,.2f}'.format(payment.amount_usd) }}{% else %}—{% endif %}</td><td>{{ payment.method or '—' }}{% if payment.reference %}<small> {{ payment.reference }}</small>{% endif %}</td><td>{{ payment.status }}</td><td style="white-space:nowrap"><button type="button" class="cm-btn cm-btn-alt" style="padding:7px 12px" data-pay-edit="{{ loop.index0 }}">Edit</button></td></tr>{% else %}<tr><td colspan="6">No payments</td></tr>{% endfor %}</table></div><div class="cm-card"><h3>Delete Customer</h3><p class="cm-muted">Disables login and releases Caller ID. Payment history stays available.</p><form action="/users/delete" method="post" onsubmit="return confirm('Disable this customer?')"><input type="hidden" name="email" value="{{ customer.email }}"><button class="cm-btn cm-btn-alt" style="color:#f87171">Delete / Disable Customer</button></form></div></section></div>
 <div class="cm-overlay" id="payOverlay"></div>
 <div class="cm-drawer" id="payDrawer" style="max-width:440px">
   <h2 style="margin-top:0">Edit paid price</h2>
@@ -297,6 +433,20 @@ if(!manualMode){document.getElementById('numLabel').textContent = 'Available ' +
     var ok=window.dnConfirmShared?await window.dnConfirmShared('Delete this payment record? Earnings totals will drop by this amount.','Yes, delete payment','Delete payment?'):confirm('Delete this payment?');
     if(ok){f.dataset.ok='1';f.submit();}
   });
+})();
+</script>
+
+<script>
+(function(){
+ const tabs=[...document.querySelectorAll('#acTabs .ac-tab')],panes=[...document.querySelectorAll('.ac-pane')];
+ function go(n,push){if(!document.getElementById('pane-'+n))n='overview';tabs.forEach(t=>t.classList.toggle('on',t.dataset.tab===n));panes.forEach(p=>p.classList.toggle('on',p.id==='pane-'+n));if(push)history.replaceState(null,'','#'+n)}
+ tabs.forEach(t=>t.addEventListener('click',()=>go(t.dataset.tab,true)));
+ document.querySelectorAll('[data-goto]').forEach(b=>b.addEventListener('click',()=>{go(b.dataset.goto,true);window.scrollTo({top:0,behavior:'smooth'})}));
+ go((location.hash||'#overview').slice(1));
+ window.addEventListener('hashchange',()=>go((location.hash||'#overview').slice(1)));
+ const as=document.getElementById('agSearch'),ast=document.getElementById('agStatus');
+ function ag(){const q=(as.value||'').toLowerCase().trim();document.querySelectorAll('#agTable tbody tr[data-s]').forEach(r=>{r.hidden=!((!q||r.dataset.s.includes(q))&&(!ast.value||r.dataset.a===ast.value))})}
+ if(as){as.addEventListener('input',ag);ast.addEventListener('change',ag)}
 })();
 </script>
 {% endblock %}

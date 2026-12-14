@@ -4,7 +4,9 @@
 
 {% block content %}
 {% if mode == 'create' %}
-<section class="users-hero"><div><span class="eyebrow">ACCOUNT MANAGEMENT</span><h1>Create New User</h1><p>Set up calling access, subscription and payment in one place.</p></div><a class="btn btn-secondary" style="width:auto;flex:0 0 auto" href="/users">View all users →</a></section>
+<link rel="stylesheet" href="/static/css/admin-ui.css?v=1">
+<div class="ac-page">
+<section class="ac-top"><div><span class="ac-eyebrow">Account management</span><h1>Create new customer</h1><p>Set up login, calling access, subscription and payment in one place.</p></div><div class="ac-actions"><a class="ac-btn" href="/users">View all users →</a><a class="ac-btn" href="/customers">All customers</a></div></section>
 {% else %}
 <section class="users-hero"><div><span class="eyebrow">ACCOUNT MANAGEMENT</span><h1>User Accounts</h1><p>Every login on the platform — edit plans, calling access, add-ons and passwords.</p></div><a class="btn btn-primary" style="width:auto;flex:0 0 auto" href="/users/new">＋ Create User</a></section>
 {% endif %}
@@ -14,45 +16,53 @@
 {% if created %}<div class="success-msg">{{ 'User created successfully. Share login credentials securely.' if created == 'new' else 'Changes saved.' }}</div>{% endif %}
 {% if request.query_params.get('msg') %}<div class="success-msg">{{ request.query_params.get('msg') }}</div>{% endif %}
 {% if mode == 'create' %}
-<form method="POST" action="/users" class="user-form" id="createUserForm">
- <div class="user-form-grid">
- <section class="user-panel"><div class="panel-title"><span class="panel-icon">♙</span><div><h2>Account Details</h2><p>Personal details and calling access</p></div></div>
- <div class="field"><label>Full Name</label><input name="name" placeholder="e.g. Ahmed Khan" required autocomplete="name"></div>
- <div class="field"><label>Email Address</label><input name="email" type="email" placeholder="agent@example.com" required autocomplete="off"></div>
- <div class="field"><label>Password</label><input name="password" type="password" placeholder="Create a strong password" required minlength="12" autocomplete="new-password"></div>
- <div class="field"><label for="user-type">User type</label><select id="user-type" name="user_type"><option value="customer" selected>Customer (company user)</option><option value="reseller">Reseller (views own clients only)</option></select></div>
+<form method="POST" action="/users" class="user-form ac-form" id="createUserForm">
+ <div class="ac-stack">
+ <section class="ac-panel"><div class="ac-phead"><span class="ac-step">1</span><div class="grow"><h2>Account details</h2><p>Who is this login for?</p></div></div>
+ <div class="ac-row2">
+ <div class="field ac-f"><label>Full name</label><input name="name" placeholder="e.g. Ahmed Khan" required autocomplete="name"></div>
+ <div class="field ac-f"><label>Email address</label><input name="email" type="email" placeholder="agent@example.com" required autocomplete="off"></div></div>
+ <div class="ac-row2">
+ <div class="field ac-f"><label>Password</label><input name="password" type="password" placeholder="Min 12 characters" required minlength="12" autocomplete="new-password"></div>
+ <div class="field ac-f"><label for="user-type">User type</label><select id="user-type" name="user_type"><option value="customer" selected>Customer (company user)</option><option value="reseller">Reseller (views own clients only)</option></select></div></div>
+ </section>
+ <section class="ac-panel customer-only"><div class="ac-phead"><span class="ac-step">2</span><div class="grow"><h2>Company &amp; reseller</h2><p>Attach to a new or existing company</p></div></div>
  <div class="customer-only">
- <div class="field"><label for="company-mode">Company</label><select id="company-mode" name="company_mode"><option value="new" selected>New company</option>{% if companies %}<option value="existing">Add to existing company</option>{% endif %}</select></div>
- <div class="field company-new"><label for="company-name">Company name</label><input id="company-name" name="company_name" maxlength="200" placeholder="Leave empty to use the user's name"><small>This user becomes the company owner.</small></div>
- <div class="field company-new"><label for="company-reseller">Reseller</label><select id="company-reseller" name="reseller_id"><option value="">Direct customer (no reseller)</option>{% for r in resellers %}<option value="{{ r.id }}">{{ r.name }}</option>{% endfor %}</select></div>
- <div class="field company-existing" hidden><label for="company-select">Existing company</label><select id="company-select" name="account_id"><option value="">Select company…</option>{% for c in companies %}<option value="{{ c.id }}">{{ c.name }} ({{ c.users }} users)</option>{% endfor %}</select></div>
- <div class="field company-existing" hidden><label for="account-role">Role in company</label><select id="account-role" name="account_role"><option value="agent" selected>Agent (makes calls)</option><option value="owner">Owner (sees the whole team)</option></select><small>Owners see live status, call logs and recordings of every team member.</small></div>
- </div>
- <div class="field calling-only"><label for="provider-select">Calling Provider</label><select id="provider-select" required>{% for l in calling_lines() %}<option value="{{ l.value }}" data-provider="{{ l.provider }}" data-account="{{ l.account }}" data-manual="{{ 1 if l.manual else 0 }}" data-cid="{{ l.cid }}" data-label="{{ l.label if l.label_only else '' }}"{% if loop.first %} selected{% endif %}{% if not l.ready %} disabled{% endif %}>{{ l.label }}{% if not l.ready %} — not set up{% endif %}</option>{% endfor %}</select><input type="hidden" name="provider" id="provider-value" value="echodial"><input type="hidden" name="connexcs_customer_id" id="connexcs-cid-value" value=""><input type="hidden" name="sip_provider_id" id="sip-provider-id" value=""><input type="hidden" name="provider_label" id="provider-label-value" value=""><small>The Caller ID list below shows only the numbers of the selected account.</small><div id="lines-status" class="lines-status" aria-live="polite">Checking calling accounts…</div></div>
- <div class="field"><label for="caller-id" id="caller-id-label">Caller ID · Telnyx Numbers <a href="#" id="caller-manual-toggle" style="font-size:11px;font-weight:600;margin-left:8px">✎ Type manually</a></label><select id="caller-id" name="phone_number"><option value="">Loading Telnyx numbers...</option></select><input type="text" id="caller-manual" name="phone_number" placeholder="+1XXXXXXXXXX (approved caller ID)" hidden disabled inputmode="tel"><input type="hidden" id="confirm-shared-number" name="confirm_shared_number" value="no"><input type="hidden" id="share-number" name="share_number" value="no"><small id="caller-id-message" aria-live="polite">Numbers assigned to other users require transfer confirmation.</small><small>Owners can be created without a number (they only watch the team). Agents need a number.</small></div>
+ <div class="field ac-f"><label for="company-mode">Company</label><select id="company-mode" name="company_mode"><option value="new" selected>New company</option>{% if companies %}<option value="existing">Add to existing company</option>{% endif %}</select></div>
+ <div class="field ac-f company-new"><label for="company-name">Company name</label><input id="company-name" name="company_name" maxlength="200" placeholder="Leave empty to use the user's name"><small>This user becomes the company owner.</small></div>
+ <div class="field ac-f company-new"><label for="company-reseller">Reseller</label><select id="company-reseller" name="reseller_id"><option value="">Direct customer (no reseller)</option>{% for r in resellers %}<option value="{{ r.id }}">{{ r.name }}</option>{% endfor %}</select></div>
+ <div class="field ac-f company-existing" hidden><label for="company-select">Existing company</label><select id="company-select" name="account_id"><option value="">Select company…</option>{% for c in companies %}<option value="{{ c.id }}">{{ c.name }} ({{ c.users }} users)</option>{% endfor %}</select></div>
+ <div class="field ac-f company-existing" hidden><label for="account-role">Role in company</label><select id="account-role" name="account_role"><option value="agent" selected>Agent (makes calls)</option><option value="owner">Owner (sees the whole team)</option></select><small>Owners see live status, call logs and recordings of every team member.</small></div>
  </section>
- <section class="user-panel"><div class="panel-title"><span class="panel-icon">▤</span><div><h2>Subscription & Payment</h2><p>Manage plan and PKR payments</p></div></div>
- <div class="field"><label style="display:flex;gap:10px;align-items:center"><input type="checkbox" name="is_demo" value="true" id="demoTrial" style="width:auto"> 1-hour demo / free trial</label><small>Trial starts on first successful login. Calling access expires after 60 minutes.</small></div>
- <div class="field"><label>Plan Name</label><input name="plan_name" value="1 USER ACCOUNT-UK" required></div>
- <div class="two-fields"><div class="field"><label>Start Date</label><input name="plan_start" type="date" required></div><div class="field"><label>Renewal Date</label><input name="plan_renewal" type="date" required></div></div>
- <div class="field"><label>Amount Received (PKR)</label><div class="money-field"><span>Rs.</span><input name="amount_paid" type="number" min="0" step="1" value="0" required></div></div>
- <div class="field"><label>Amount Received (USD)</label><div class="money-field"><span>$</span><input name="amount_usd" type="number" min="0" step="0.01" value="0"></div><small>Optional. Saved with the payment next to the PKR amount.</small></div>
- <div class="field"><label>Payment Status</label><select name="payment_status"><option value="paid">Paid</option><option value="partial">Partially Paid</option><option value="unpaid">Unpaid</option></select></div>
+ <section class="ac-panel calling-panel"><div class="ac-phead"><span class="ac-step">3</span><div class="grow"><h2>Calling provider &amp; caller ID</h2><p>Which line the user dials from</p></div></div>
+ <div class="field ac-f calling-only"><label for="provider-select">Calling Provider</label><select id="provider-select" required>{% for l in calling_lines() %}<option value="{{ l.value }}" data-provider="{{ l.provider }}" data-account="{{ l.account }}" data-manual="{{ 1 if l.manual else 0 }}" data-cid="{{ l.cid }}" data-label="{{ l.label if l.label_only else '' }}"{% if loop.first %} selected{% endif %}{% if not l.ready %} disabled{% endif %}>{{ l.label }}{% if not l.ready %} — not set up{% endif %}</option>{% endfor %}</select><input type="hidden" name="provider" id="provider-value" value="echodial"><input type="hidden" name="connexcs_customer_id" id="connexcs-cid-value" value=""><input type="hidden" name="sip_provider_id" id="sip-provider-id" value=""><input type="hidden" name="provider_label" id="provider-label-value" value=""><small>The Caller ID list below shows only the numbers of the selected account.</small><div id="lines-status" class="lines-status" aria-live="polite">Checking calling accounts…</div></div>
+ <div class="field ac-f"><label for="caller-id" id="caller-id-label">Caller ID · Telnyx Numbers <a href="#" id="caller-manual-toggle" style="font-size:11px;font-weight:600;margin-left:8px">✎ Type manually</a></label><select id="caller-id" name="phone_number"><option value="">Loading Telnyx numbers...</option></select><input type="text" id="caller-manual" name="phone_number" placeholder="+1XXXXXXXXXX (approved caller ID)" hidden disabled inputmode="tel"><input type="hidden" id="confirm-shared-number" name="confirm_shared_number" value="no"><input type="hidden" id="share-number" name="share_number" value="no"><small id="caller-id-message" aria-live="polite">Numbers assigned to other users require transfer confirmation.</small><small>Owners can be created without a number (they only watch the team). Agents need a number.</small></div>
  </section>
- <section class="user-panel addons-panel"><div class="panel-title"><span class="panel-icon">✦</span><div><h2>Add-ons &amp; features</h2><p>Is user ko kaunse features milein</p></div></div>
- <div class="um-checks">
-  <label class="um-check"><input type="checkbox" name="recording" value="1"><span><b>Call recording</b><small>Record calls + Recordings page</small></span></label>
-  <label class="um-check"><input type="checkbox" name="conference" value="1" checked><span><b>Conference (add call)</b><small>3-way / add another person to a live call</small></span></label>
-  <label class="um-check"><input type="checkbox" name="adv" value="1"><span><b>Call transfer</b><small>Transfer a live call to a teammate or number</small></span></label>
-  <label class="um-check"><input type="checkbox" name="live" value="1"><span><b>Live monitoring</b><small>Supervisor listen / whisper / barge</small></span></label>
-  <label class="um-check"><input type="checkbox" name="leave" value="1"><span><b>Leave call</b><small>Leave a 3-way call while the other two keep talking</small></span></label>
-  <label class="um-check"><input type="checkbox" name="hybrid" value="1"><span><b>Hybrid calling</b><small>Outbound via SIP, inbound on Twilio DID</small></span></label>
-  <label class="um-check"><input type="checkbox" name="power" value="1"><span><b>Power Dialer / Campaigns</b><small>Campaigns, CRM &amp; follow-ups</small></span></label>
-  <label class="um-check"><input type="checkbox" name="sms" value="1"><span><b>SMS texting</b><small>Needs a Telnyx number</small></span></label>
+ <section class="ac-panel"><div class="ac-phead"><span class="ac-step">5</span><div class="grow"><h2>Add-ons &amp; features</h2><p>Is user ko kaunse features milein</p></div></div>
+ <div class="ac-feats">
+  <label class="ac-feat"><input type="checkbox" name="recording" value="1"><span><b>Call recording</b><small>Record calls + Recordings page</small></span></label>
+  <label class="ac-feat"><input type="checkbox" name="conference" value="1" checked><span><b>Conference (add call)</b><small>3-way / add another person to a live call</small></span></label>
+  <label class="ac-feat"><input type="checkbox" name="adv" value="1"><span><b>Call transfer</b><small>Transfer a live call to a teammate or number</small></span></label>
+  <label class="ac-feat"><input type="checkbox" name="live" value="1"><span><b>Live monitoring</b><small>Supervisor listen / whisper / barge</small></span></label>
+  <label class="ac-feat"><input type="checkbox" name="leave" value="1"><span><b>Leave call</b><small>Leave a 3-way call while the other two keep talking</small></span></label>
+  <label class="ac-feat"><input type="checkbox" name="hybrid" value="1"><span><b>Hybrid calling</b><small>Outbound via SIP, inbound on Twilio DID</small></span></label>
+  <label class="ac-feat"><input type="checkbox" name="power" value="1"><span><b>Power Dialer / Campaigns</b><small>Campaigns, CRM &amp; follow-ups</small></span></label>
+  <label class="ac-feat"><input type="checkbox" name="sms" value="1"><span><b>SMS texting</b><small>Needs a Telnyx number</small></span></label>
  </div>
- <small style="display:block;margin-top:8px;color:#92a3cc;font-size:12px">Transfer / monitoring / leave abhi behtareen Telnyx par; EchoDial par inko universal banane ka kaam alag chal raha hai. Toggle ab set ho jata hai, feature ready hote hi chalega.</small>
- </section></div>
- <div class="form-footer"><span>Only administrators can see payment details.</span><button class="btn btn-primary create-user-button" type="submit">＋ Create User</button></div>
+ <p class="ac-note" style="margin-top:12px">Transfer / monitoring / leave abhi behtareen Telnyx par; EchoDial par inko universal banane ka kaam alag chal raha hai. Toggle ab set ho jata hai, feature ready hote hi chalega.</p>
+ </section>
+ </div>
+ <aside class="ac-side">
+ <section class="ac-panel" style="margin:0"><div class="ac-phead"><span class="ac-step">4</span><div class="grow"><h2>Subscription &amp; payment</h2><p>Plan and PKR / USD payment</p></div></div>
+ <div class="field ac-f"><label class="ac-feat" style="padding:11px 13px;margin:0"><input type="checkbox" name="is_demo" value="true" id="demoTrial"><span><b>1-hour demo / free trial</b><small>Trial starts on first successful login. Calling access expires after 60 minutes.</small></span></label></div>
+ <div class="field ac-f"><label>Plan name</label><input name="plan_name" value="1 USER ACCOUNT-UK" required></div>
+ <div class="ac-row2"><div class="field ac-f"><label>Start date</label><input name="plan_start" type="date" required></div><div class="field ac-f"><label>Renewal date</label><input name="plan_renewal" type="date" required></div></div>
+ <div class="field ac-f"><label>Amount received (PKR)</label><div class="ac-money"><span>Rs.</span><input name="amount_paid" type="number" min="0" step="1" value="0" required></div></div>
+ <div class="field ac-f"><label>Amount received (USD)</label><div class="ac-money"><span>$</span><input name="amount_usd" type="number" min="0" step="0.01" value="0"></div><small>Optional. Saved with the payment next to the PKR amount.</small></div>
+ <div class="field ac-f"><label>Payment status</label><select name="payment_status"><option value="paid">Paid</option><option value="partial">Partially paid</option><option value="unpaid">Unpaid</option></select></div>
+ </section>
+ <section class="ac-panel" style="margin:0"><button class="ac-btn primary create-user-button" type="submit" style="width:100%;padding:14px">＋ Create customer</button><p class="ac-note" style="margin:12px 0 0;text-align:center">Only administrators can see payment details.</p></section>
+ </aside>
 </form>
 <details style="margin:-8px 0 24px" id="cxDetails">
  <summary style="cursor:pointer;color:var(--accent-hover);font-size:13px;font-weight:600;list-style:none">☁ ConnexCS — connection &amp; migrate all agents</summary>
@@ -275,6 +285,7 @@
 .um-check b{display:block;font-size:13.5px;line-height:1.3}
 .um-check small{display:block;color:var(--text-secondary);font-size:11.5px;margin-top:3px;line-height:1.4}
 .addons-note{display:block;margin-top:13px;color:var(--text-secondary);font-size:12px;line-height:1.5}</style>
+</div>
 {% else %}
 <section class="premium-users">
  <div class="premium-users-head"><div><h2>User Management</h2><p>Manage accounts, subscriptions and calling access.</p></div><div class="premium-count">{{ users|rejectattr('role','equalto','admin')|list|length }} users</div></div>
