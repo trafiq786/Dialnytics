@@ -259,6 +259,21 @@ SIP_GLOBAL = {
     "domain": os.getenv("SIP_DOMAIN", "").strip(),
     "password": os.getenv("SIP_PASSWORD", ""),
 }
+def _load_turn():
+    """Optional TURN relay servers for browser-SIP calls, from env SIP_TURN_JSON, e.g.
+    [{"urls":["turn:turn.example.com:3478?transport=udp","turns:turn.example.com:443?transport=tcp"],
+      "username":"u","credential":"p"}]. Empty / invalid = no TURN (STUN only)."""
+    raw = (os.getenv("SIP_TURN_JSON") or "").strip()
+    if not raw:
+        return []
+    try:
+        v = json.loads(raw)
+        v = v if isinstance(v, list) else [v]
+        return [s for s in v if isinstance(s, dict) and s.get("urls")]
+    except Exception:
+        return []
+SIP_TURN = _load_turn()
+
 def sip_global_enabled():
     return bool(SIP_GLOBAL["wss"] and SIP_GLOBAL["domain"] and SIP_GLOBAL["password"])
 
@@ -332,7 +347,7 @@ def echo_cfg_for(user):
         return {"wss": row["wss"].strip(),
                 "domain": (row["sip_domain"] or _sip_domain_from_wss(row["wss"])).strip(),
                 "username": row["username"].strip(), "password": row["password"],
-                "name": row["name"]}
+                "name": row["name"], "shared": True}
     # DialSyx-style: explicit per-agent SIP username + password (typed in on the agent
     # form, matching a SIP user created in ConnexCS). The agent supplies its own password,
     # so this only needs the switch's WSS + domain from env (SIP_PASSWORD not required).
@@ -341,14 +356,14 @@ def echo_cfg_for(user):
             and (user.get("sip_password") or "").strip():
         return {"wss": SIP_GLOBAL["wss"], "domain": SIP_GLOBAL["domain"],
                 "username": user["sip_username"].strip(), "password": user["sip_password"],
-                "name": user.get("provider_label") or "SIP"}
+                "name": user.get("provider_label") or "SIP", "shared": False}
     if user and sip_global_enabled():
         uname = re.sub(r"\D", "", str(user.get("phone_number") or ""))
         if uname:
             return {"wss": SIP_GLOBAL["wss"], "domain": SIP_GLOBAL["domain"],
                     "username": uname, "password": SIP_GLOBAL["password"],
-                    "name": user.get("provider_label") or "SIP"}
-    return dict(ECHODIAL, name="EchoDial")
+                    "name": user.get("provider_label") or "SIP", "shared": False}
+    return dict(ECHODIAL, name="EchoDial", shared=True)
 
 # ---- Local presence: pick one of the customer's OWN caller-IDs by area code ----
 def lp_area_of(dialed):
@@ -4854,7 +4869,12 @@ async def echodial_token(request: Request):
     # Shared SIP login; the caller ID (the user's own number) makes each agent distinct.
     return JSONResponse({"wss": cfg["wss"], "domain": cfg["domain"],
                          "username": cfg["username"], "password": cfg["password"],
-                         "cli": user.get("phone_number") or ""},
+                         "cli": user.get("phone_number") or "",
+                         # True = several agents log in with ONE SIP user (inbound/registration
+                         # problems). Give each agent its own SIP user in ConnexCS to fix it.
+                         "shared": bool(cfg.get("shared")),
+                         # Optional TURN relay (JSON list of RTCIceServer) from env SIP_TURN_JSON.
+                         "turn": SIP_TURN},
                         headers={"Cache-Control": "no-store"})
 
 

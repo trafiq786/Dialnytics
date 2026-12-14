@@ -453,6 +453,59 @@ function markEnded(reason) {
             });
         } catch (e) { return sdp; }
     }
+    // ---- Line diagnostics: type  __dnLineLog  in the browser console to see every step.
+    window.__dnLineLog = window.__dnLineLog || [];
+    function lineLog(msg) {
+        const line = new Date().toISOString().slice(11, 23) + ' ' + msg;
+        window.__dnLineLog.push(line);
+        if (window.__dnLineLog.length > 300) window.__dnLineLog.shift();
+        try { console.info('[line] ' + msg); } catch (e) {}
+    }
+    // STUN for EVERY browser-SIP call (outgoing and incoming) + optional TURN from the server.
+    const ECHO_STUN = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
+    let echoTurn = [];
+    function echoIce() { return ECHO_STUN.concat(echoTurn); }
+    // Fast call setup. Without this JsSIP waits until the browser has finished looking at
+    // EVERY network interface (VPN, Docker, Wi-Fi + LAN...) before it sends the INVITE or
+    // the 200 OK — that can take many seconds. We send as soon as a usable public (or relay)
+    // address is known, and never wait longer than ICE_WAIT.longest.
+    const ICE_WAIT = { afterReflexive: 300, afterRelay: 200, longest: 2500 };
+    function fastIce(label) {
+        const t0 = Date.now(), wantRelay = echoTurn.length > 0, seen = { host: 0, srflx: 0, relay: 0 };
+        let ready = null, done = false, timer = null;
+        const go = (why) => {
+            if (done) return; done = true; clearTimeout(timer);
+            lineLog(label + ': sending after ' + (Date.now() - t0) + ' ms (' + why + '; host ' + seen.host + ', public ' + seen.srflx + ', relay ' + seen.relay + ')');
+            try { if (ready) ready(); } catch (e) {}
+        };
+        return function onCandidate(e) {
+            if (done || !e) return;
+            ready = e.ready;
+            const text = (e.candidate && e.candidate.candidate) || '';
+            const t = (/ typ (host|srflx|prflx|relay)/.exec(text) || [])[1] || 'host';
+            const type = t === 'prflx' ? 'srflx' : t;
+            seen[type]++;
+            if (!timer) timer = setTimeout(() => go('max wait'), ICE_WAIT.longest);
+            if (type === 'relay') { clearTimeout(timer); timer = setTimeout(() => go('relay ready'), ICE_WAIT.afterRelay); }
+            else if (type === 'srflx' && !wantRelay) { clearTimeout(timer); timer = setTimeout(() => go('public address found'), ICE_WAIT.afterReflexive); }
+        };
+    }
+    // Stable line identity for this browser tab. Before, every reload / auto-reconnect
+    // registered a NEW random Contact, and old ones stayed on the switch for up to 10 min,
+    // so incoming calls rang dead tabs. Now a re-register REPLACES this tab's contact.
+    function lineIdentity() {
+        const abc = 'abcdefghijklmnopqrstuvwxyz0123456789';
+        const tok = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => abc[b % 36]).join('');
+        const uuid = () => (crypto.randomUUID ? crypto.randomUUID()
+            : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (ch) => { const r = crypto.getRandomValues(new Uint8Array(1))[0] & 15; return (ch === 'x' ? r : ((r & 3) | 8)).toString(16); }));
+        let id = null, u = null;
+        try { id = sessionStorage.getItem('dn_line_id'); u = sessionStorage.getItem('dn_line_uuid'); } catch (e) {}
+        if (!id || !/^[a-z0-9]{12}$/.test(id)) id = tok(12);
+        if (!u || !/^[0-9a-f-]{36}$/.test(u)) u = uuid();
+        try { sessionStorage.setItem('dn_line_id', id); sessionStorage.setItem('dn_line_uuid', u); } catch (e) {}
+        return { contact_uri: 'sip:' + id.slice(0, 8) + '@' + id + '.invalid;transport=ws', instance_id: u };
+    }
+
     function echoShim(session, number, incoming) {
         try { session.on('sdp', (e) => { if (e && e.type === 'offer' && e.sdp) e.sdp = preferG711(e.sdp); }); } catch (_) {}
         const shim = {
@@ -468,19 +521,28 @@ function markEnded(reason) {
             options: { destinationNumber: number, remoteCallerNumber: number },
             get remoteStream() { return this._stream || (this._stream = echoRemoteStream(session)); },
             get peerConnection() { try { return session.connection || null; } catch (e) { return null; } },
-            answer() { try { session.answer({ mediaConstraints: { audio: true, video: false }, pcConfig: { iceServers: [] } }); } catch (e) {} },
+            answer() {
+                try {
+                    session.on('icecandidate', fastIce('answer'));
+                    session.answer({ mediaConstraints: { audio: true, video: false }, pcConfig: { iceServers: echoIce() } });
+                    lineLog('answered incoming call');
+                } catch (e) { lineLog('answer failed: ' + (e && e.message)); }
+            },
             reject() { try { session.terminate({ status_code: 603 }); } catch (e) {} },
             hangup() { try { session.terminate(); } catch (e) {} },
             dtmf(d) {
-                // IVR tones: prefer in-band RFC2833 via the RTP sender; if the WebRTC leg
-                // has no telephone-event track (common on ConnexCS), fall back to SIP INFO.
+                // IVR tones go as RFC2833 telephone-events inside the audio (RTP) stream, using
+                // the browser's own RTCDTMFSender. SIP INFO is NOT used: ConnexCS Class 4 replies
+                // 200 OK to INFO but does not pass it on to the carrier, so IVRs never hear it.
                 try {
                     var pc = session.connection;
-                    var snd = pc && pc.getSenders && pc.getSenders().find(function (x) { return x.dtmf; });
-                    if (snd && snd.dtmf && snd.dtmf.canInsertDTMF !== false) { snd.dtmf.insertDTMF(d, 200, 80); return; }
-                } catch (e) {}
-                try { if (session.sendInfo) { session.sendInfo('application/dtmf-relay', 'Signal=' + d + '\r\nDuration=200'); return; } } catch (e) {}
-                try { session.sendDTMF(d, { duration: 200, interToneGap: 80 }); } catch (e) {}
+                    var snd = pc && pc.getSenders && pc.getSenders().find(function (x) { return x.track && x.track.kind === 'audio' && x.dtmf; });
+                    if (snd && snd.dtmf) {
+                        if (snd.dtmf.canInsertDTMF === false) lineLog('DTMF ' + d + ': telephone-event not negotiated on this call');
+                        snd.dtmf.insertDTMF(d, 120, 70); lineLog('DTMF ' + d + ' sent (RFC2833)'); return;
+                    }
+                } catch (e) { lineLog('DTMF native failed: ' + (e && e.message)); }
+                try { session.sendDTMF(d, { duration: 120, interToneGap: 70, transportType: 'RFC2833' }); lineLog('DTMF ' + d + ' sent (JsSIP RFC2833)'); } catch (e) { lineLog('DTMF failed: ' + (e && e.message)); }
             },
             muteAudio() { try { session.mute({ audio: true }); } catch (e) {} },
             unmuteAudio() { try { session.unmute({ audio: true }); } catch (e) {} },
@@ -548,31 +610,53 @@ function markEnded(reason) {
             return;
         }
         try {
-            try { if (echoUA) { echoUA.stop(); } } catch (e) {}
+            // Stop the old line first and let its un-REGISTER finish, so it cannot arrive
+            // after (and remove) the new line's REGISTER — both use the same tab contact now.
+            const oldUA = echoUA;
             echoUA = null;
+            if (oldUA) {
+                await new Promise((resolve) => {
+                    const t = setTimeout(resolve, 1500);
+                    try { oldUA.once('disconnected', () => { clearTimeout(t); resolve(); }); oldUA.stop(); }
+                    catch (e) { clearTimeout(t); resolve(); }
+                });
+            }
             const c = await echoConfig();
             echoDomain = c.domain;
+            echoShared = !!c.shared;
+            echoTurn = Array.isArray(c.turn) ? c.turn : [];
+            if (echoShared) lineLog('WARNING: this agent shares one SIP login with others. Give each agent its own SIP user in ConnexCS (inbound + registration problems otherwise).');
             const socket = new JsSIP.WebSocketInterface(c.wss);
-            echoUA = new JsSIP.UA({
+            const lineId = lineIdentity();
+            const thisUA = new JsSIP.UA({
                 sockets: [socket], uri: 'sip:' + c.username + '@' + c.domain,
                 authorization_user: c.username, password: c.password,
-                register: true, session_timers: false, register_expires: 600
+                register: true, session_timers: false,
+                // 120 s: a closed/crashed tab drops off the switch within 2 min (was 10 min).
+                register_expires: 120,
+                contact_uri: lineId.contact_uri, instance_id: lineId.instance_id
             });
+            echoUA = thisUA;
             client = echoUA;
-            echoUA.on('connected', () => { rtcStatus.textContent = 'Connecting...'; });
-            echoUA.on('disconnected', () => { if (rtcStatus.textContent === 'Ready') rtcStatus.textContent = 'Not connected'; });
+            lineLog('line start: ' + c.wss + ' as ' + c.username + (echoTurn.length ? ' (TURN on)' : ''));
+            echoUA.on('connected', () => { if (echoUA !== thisUA) return; lineLog('socket connected'); rtcStatus.textContent = 'Connecting...'; });
+            echoUA.on('disconnected', (e) => { if (echoUA !== thisUA) return; lineLog('socket disconnected ' + ((e && (e.code || e.reason)) || '')); if (rtcStatus.textContent === 'Ready') rtcStatus.textContent = 'Not connected'; });
             echoUA.on('registered', () => {
+                if (echoUA !== thisUA) return;
+                lineLog('registered');
+                addResetLineButton();
                 rtcStatus.textContent = 'Ready'; rtcStatus.style.color = 'var(--success)';
                 const params = new URLSearchParams(location.search);
                 if (params.get('call') === '1' && input.value && !window._autoDialed) { window._autoDialed = true; makeCall(); }
             });
-            echoUA.on('unregistered', () => { if (rtcStatus.textContent === 'Ready') rtcStatus.textContent = 'Not connected'; });
-            echoUA.on('registrationFailed', (e) => { rtcStatus.textContent = 'RTC error'; setStatus('Line login failed', 'var(--danger)'); });
+            echoUA.on('unregistered', () => { if (echoUA !== thisUA) return; lineLog('unregistered'); if (rtcStatus.textContent === 'Ready') rtcStatus.textContent = 'Not connected'; });
+            echoUA.on('registrationFailed', (e) => { if (echoUA !== thisUA) return; lineLog('registration failed: ' + ((e && e.cause) || '?')); rtcStatus.textContent = 'RTC error'; setStatus('Line login failed', 'var(--danger)'); });
             echoUA.on('newRTCSession', (ev) => {
                 if (ev.originator !== 'remote') return;        // outgoing handled in makeCall
                 if (TWILIO_IN) { try { ev.session.terminate({ status_code: 488 }); } catch (e) {} return; }  // hybrid: inbound via Twilio
                 if (activeCall || incomingCall) { try { ev.session.terminate({ status_code: 486 }); } catch (e) {} return; }
                 const from = (ev.session.remote_identity && ev.session.remote_identity.uri && ev.session.remote_identity.uri.user) || 'Unknown caller';
+                lineLog('incoming INVITE from ' + from);
                 const shim = echoShim(ev.session, from, true);
                 ended = false; incomingCall = shim; hidePanels();
                 const view = document.getElementById('incomingView'); if (view) view.hidden = false;
@@ -587,6 +671,34 @@ function markEnded(reason) {
             setStatus(err.message || 'Line error', 'var(--danger)');
         }
     }
+
+    let echoShared = false;
+    // "Reset line": clears stuck registrations and registers this tab again.
+    // With an own SIP user it removes EVERY registration of that user (old tabs, old PCs);
+    // with a shared login it only refreshes this tab, so other agents are not kicked off.
+    async function resetLine() {
+        if (!echoUA || activeCall || incomingCall) return;
+        lineLog('manual line reset (' + (echoShared ? 'this tab only' : 'all registrations') + ')');
+        rtcStatus.textContent = 'Reconnecting...'; rtcStatus.style.color = '';
+        try { echoUA.unregister({ all: !echoShared }); } catch (e) {}
+        await new Promise((r) => setTimeout(r, 1500));
+        try { if (echoUA.isConnected && echoUA.isConnected()) echoUA.register(); else await bootEcho(); } catch (e) { await bootEcho(); }
+    }
+    window.dnResetLine = resetLine;
+    function addResetLineButton() {
+        if (!rtcStatus || document.getElementById('dnResetLine')) return;
+        const b = document.createElement('button');
+        b.id = 'dnResetLine'; b.type = 'button'; b.textContent = 'Reset line';
+        b.title = 'Calls not ringing or not connecting? Click to refresh your phone line.';
+        b.style.cssText = 'margin-left:8px;font-size:11px;padding:1px 8px;border-radius:10px;border:1px solid var(--border,rgba(255,255,255,.2));background:transparent;color:var(--text-muted);cursor:pointer;';
+        b.addEventListener('click', async () => { b.disabled = true; b.textContent = 'Resetting...'; try { await resetLine(); } finally { b.disabled = false; b.textContent = 'Reset line'; } });
+        rtcStatus.insertAdjacentElement('afterend', b);
+    }
+    // Tab closing: remove this tab's registration right away, so incoming calls stop
+    // ringing a tab that no longer exists.
+    window.addEventListener('pagehide', function () {
+        try { if (echoUA && echoUA.isRegistered && echoUA.isRegistered()) echoUA.unregister(); } catch (e) {}
+    });
 
     // ---- Keep the SIP line alive. A dead / half-open WebSocket (laptop sleep, an
     // overnight idle, a network blip, or the switch restarting) used to leave the UI
@@ -970,9 +1082,8 @@ function markEnded(reason) {
                     mediaConstraints: { audio: true, video: false },
                     // STUN so ICE can gather srflx candidates and keep media alive through
                     // NAT (empty iceServers made calls drop to "Reconnecting" mid-call).
-                    pcConfig: { iceServers: [
-                        { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }
-                    ] },
+                    pcConfig: { iceServers: echoIce() },
+                    eventHandlers: { icecandidate: fastIce('outgoing call'), sending: () => lineLog('INVITE sent to ' + target) },
                     fromUserName: cli || undefined
                 });
                 if (ended) { try { session.terminate(); } catch (e) {} placing = false; return; }
