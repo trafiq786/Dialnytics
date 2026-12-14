@@ -31,6 +31,12 @@
 .pill.closed{background:rgba(130,160,200,.15);color:var(--text-muted)}
 .pri.high{color:#ef4444;font-weight:700}.pri.low{color:var(--text-muted)}
 .sd-view{color:var(--t1,#2f74ff);text-decoration:none;font-weight:600}
+.sd-unread{display:inline-flex;align-items:center;gap:6px;background:rgba(239,68,68,.15);color:#ef4444;border:1px solid rgba(239,68,68,.35);border-radius:999px;padding:6px 13px;font-size:13px;font-weight:700;margin-left:auto;margin-right:10px}
+.sd-unread::before{content:"";width:8px;height:8px;border-radius:50%;background:#ef4444;animation:sdpulse 1.4s infinite}
+@keyframes sdpulse{0%,100%{opacity:1}50%{opacity:.3}}
+.newbadge{display:inline-block;background:#ef4444;color:#fff;font-size:10px;font-weight:800;letter-spacing:.04em;padding:2px 7px;border-radius:999px;margin-left:8px;vertical-align:middle}
+tr.is-unread td{background:rgba(239,68,68,.05)}
+tr.is-unread td:first-child{box-shadow:inset 3px 0 0 #ef4444}
 </style>
 
 <div class="sd-stats">
@@ -48,6 +54,7 @@
     <a class="sd-tab {% if status=='resolved' %}active{% endif %}" href="/support-desk?status=resolved">Resolved</a>
     <a class="sd-tab {% if status=='closed' %}active{% endif %}" href="/support-desk?status=closed">Closed</a>
   </div>
+  <span id="sdUnread" class="sd-unread" {% if not stats.unread %}hidden{% endif %}><span id="sdUnreadN">{{ stats.unread }}</span>&nbsp;unread</span>
   <button class="sd-btn" type="button" onclick="var n=document.getElementById('sdNew');n.hidden=!n.hidden">+ New ticket</button>
 </div>
 
@@ -80,8 +87,8 @@
     <thead><tr><th>Subject</th><th>Customer</th><th>Priority</th><th>Status</th><th>Replies</th><th>Created</th><th></th></tr></thead>
     <tbody>
       {% for t in tickets %}
-      <tr>
-        <td><a class="sd-view" href="/support-desk/{{ t.id }}">{{ t.subject or '(no subject)' }}</a></td>
+      <tr class="{% if t.unread %}is-unread{% endif %}">
+        <td><a class="sd-view" href="/support-desk/{{ t.id }}">{{ t.subject or '(no subject)' }}</a>{% if t.unread %}<span class="newbadge">NEW</span>{% endif %}</td>
         <td>{{ t.customer_name or t.customer_email or '—' }}</td>
         <td><span class="pri {{ t.priority }}">{{ t.priority|capitalize }}</span></td>
         <td><span class="pill {{ t.status }}">{{ t.status|capitalize }}</span></td>
@@ -94,4 +101,46 @@
     </tbody>
   </table>
 </div>
+
+<script>
+(function(){
+  var last = {{ stats.unread|default(0) }};
+  var ac = null;
+  function beep(){
+    try{
+      if(!ac) ac = new (window.AudioContext||window.webkitAudioContext)();
+      if(ac.state === 'suspended') ac.resume();
+      var o = ac.createOscillator(), g = ac.createGain();
+      o.connect(g); g.connect(ac.destination);
+      o.type = 'sine'; o.frequency.value = 880;
+      g.gain.setValueAtTime(0.0001, ac.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.25, ac.currentTime + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + 0.4);
+      o.start(); o.stop(ac.currentTime + 0.42);
+    }catch(e){}
+  }
+  // prime audio on first interaction so the browser allows sound
+  window.addEventListener('pointerdown', function p(){ try{ if(!ac) ac=new (window.AudioContext||window.webkitAudioContext)(); ac.resume(); }catch(e){} window.removeEventListener('pointerdown', p); }, {once:true});
+
+  function paint(n){
+    var box = document.getElementById('sdUnread'), num = document.getElementById('sdUnreadN');
+    if(num) num.textContent = n;
+    if(box) box.hidden = !(n > 0);
+    var nav = document.querySelector('[data-support-unread]');
+    if(nav){ nav.textContent = n; nav.hidden = !(n > 0); }
+    document.title = (n > 0 ? '('+n+') ' : '') + 'Support Desk — Dialnytics';
+  }
+  async function poll(){
+    try{
+      var r = await fetch('/support-desk/unread-count', {headers:{'Accept':'application/json'}});
+      if(!r.ok) return;
+      var d = await r.json(); var n = d.count|0;
+      if(n > last){ beep(); }        // a new customer reply arrived
+      last = n; paint(n);
+    }catch(e){}
+  }
+  paint(last);
+  setInterval(poll, 15000);   // check every 15s
+})();
+</script>
 {% endblock %}

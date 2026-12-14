@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS public.dn_support_replies (
     body      text NOT NULL DEFAULT '',
     created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE public.dn_support_tickets ADD COLUMN IF NOT EXISTS admin_seen_at timestamptz;
 CREATE INDEX IF NOT EXISTS dn_support_tickets_status ON public.dn_support_tickets(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS dn_support_replies_ticket ON public.dn_support_replies(ticket_id, created_at);
 ALTER TABLE public.dn_support_tickets ENABLE ROW LEVEL SECURITY;
@@ -41,6 +42,13 @@ REVOKE ALL ON public.dn_support_replies FROM anon, authenticated;
 
 STATUSES = ("open", "pending", "resolved", "closed")
 PRIORITIES = ("low", "normal", "high")
+
+# A ticket is "unread" for the admin when a customer (non-"Support" author) has
+# posted a reply newer than the last time the admin opened it. No literal % so it
+# stays safe whether or not the surrounding query also passes %s params.
+UNREAD_EXPR = ("EXISTS(SELECT 1 FROM public.dn_support_replies r WHERE r.ticket_id=t.id "
+               "AND left(coalesce(r.author,''),7) <> 'Support' "
+               "AND r.created_at > COALESCE(t.admin_seen_at, timestamptz 'epoch'))")
 
 
 def register(app, d):
@@ -73,25 +81,37 @@ def register(app, d):
             with conn.cursor() as cur:
                 cur.execute("""SELECT status, COUNT(*) n FROM public.dn_support_tickets GROUP BY status""")
                 counts = {r["status"]: r["n"] for r in cur.fetchall()}
+                base = ("""SELECT t.*,
+                            (SELECT COUNT(*) FROM public.dn_support_replies r WHERE r.ticket_id=t.id) AS replies,
+                            """ + UNREAD_EXPR + """ AS unread
+                          FROM public.dn_support_tickets t """)
                 if status == "all":
-                    cur.execute("""SELECT t.*, (SELECT COUNT(*) FROM public.dn_support_replies r
-                                     WHERE r.ticket_id=t.id) AS replies
-                                   FROM public.dn_support_tickets t ORDER BY t.created_at DESC LIMIT 500""")
+                    cur.execute(base + " ORDER BY unread DESC, t.updated_at DESC LIMIT 500")
                 else:
-                    cur.execute("""SELECT t.*, (SELECT COUNT(*) FROM public.dn_support_replies r
-                                     WHERE r.ticket_id=t.id) AS replies
-                                   FROM public.dn_support_tickets t WHERE t.status=%s
-                                   ORDER BY t.created_at DESC LIMIT 500""", (status,))
+                    cur.execute(base + " WHERE t.status=%s ORDER BY unread DESC, t.updated_at DESC LIMIT 500", (status,))
                 tickets = [dict(r) for r in cur.fetchall()]
+                cur.execute("SELECT COUNT(*) n FROM public.dn_support_tickets t WHERE " + UNREAD_EXPR)
+                unread_total = cur.fetchone()["n"]
         stats = {
             "open": counts.get("open", 0),
             "pending": counts.get("pending", 0),
             "resolved": counts.get("resolved", 0),
             "total": sum(counts.values()),
+            "unread": unread_total,
         }
         return templates.TemplateResponse(request=request, name="support_desk.html", context={
             "user": admin, "tickets": tickets, "stats": stats, "status": status,
             "customers": _customers(), "priorities": PRIORITIES})
+
+    @app.get("/support-desk/unread-count")
+    def support_unread_count(request: Request):
+        require_admin(request)
+        with db_connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT COUNT(*) n FROM public.dn_support_tickets t WHERE " + UNREAD_EXPR)
+                n = cur.fetchone()["n"]
+        from fastapi.responses import JSONResponse
+        return JSONResponse({"count": int(n)})
 
     # ------------------------------------------------------------------ create
     @app.post("/support-desk/new")
@@ -138,6 +158,8 @@ def register(app, d):
                 cur.execute("""SELECT * FROM public.dn_support_replies WHERE ticket_id=%s
                                ORDER BY created_at""", (tid,))
                 replies = [dict(r) for r in cur.fetchall()]
+                # opening the ticket marks it read for the admin
+                cur.execute("UPDATE public.dn_support_tickets SET admin_seen_at=now() WHERE id=%s", (tid,))
         return templates.TemplateResponse(request=request, name="support_ticket.html", context={
             "user": admin, "ticket": ticket, "replies": replies, "statuses": STATUSES})
 

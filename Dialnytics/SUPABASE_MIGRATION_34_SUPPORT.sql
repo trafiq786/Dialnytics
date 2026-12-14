@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS public.dn_support_replies (
     body      text NOT NULL DEFAULT '',
     created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE public.dn_support_tickets ADD COLUMN IF NOT EXISTS admin_seen_at timestamptz;
 CREATE INDEX IF NOT EXISTS dn_support_tickets_status ON public.dn_support_tickets(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS dn_support_replies_ticket ON public.dn_support_replies(ticket_id, created_at);
 ALTER TABLE public.dn_support_tickets ENABLE ROW LEVEL SECURITY;
