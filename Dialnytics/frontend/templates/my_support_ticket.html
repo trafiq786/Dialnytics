@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Support request — Dialnytics{% endblock %}
+{% block page_title %}Support request{% endblock %}
+{% block content %}
+<style>
+.mt-wrap{max-width:780px}
+.mt-top{border:1px solid var(--border);border-radius:14px;padding:16px 18px;background:var(--surface-2,rgba(255,255,255,.03));margin-bottom:16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.mt-top h2{margin:0;font-size:18px}
+.pill{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600}
+.pill.open{background:rgba(245,158,11,.15);color:#f59e0b}.pill.pending{background:rgba(56,189,248,.15);color:#38bdf8}
+.pill.resolved{background:rgba(34,197,94,.15);color:#22c55e}.pill.closed{background:rgba(130,160,200,.15);color:var(--text-muted)}
+.mt-thread{display:flex;flex-direction:column;gap:12px;margin-bottom:16px}
+.mt-msg{border:1px solid var(--border);border-radius:12px;padding:12px 15px;background:var(--surface,rgba(255,255,255,.02))}
+.mt-msg.staff{border-color:rgba(56,189,248,.35);background:rgba(56,189,248,.06)}
+.mt-msg .who{font-weight:700;font-size:13px}.mt-msg .when{color:var(--text-muted);font-size:12px;margin-left:8px}
+.mt-msg .body{margin-top:6px;white-space:pre-wrap;line-height:1.55}
+.mt-reply{border:1px solid var(--border);border-radius:14px;padding:16px;background:var(--surface-2,rgba(255,255,255,.03))}
+.mt-reply textarea{width:100%;min-height:90px;padding:11px 12px;border:1px solid var(--border);border-radius:9px;background:var(--surface,rgba(255,255,255,.02));color:var(--text);font:inherit;margin-bottom:12px}
+.mt-reply button{border:0;background:var(--t1,#2f74ff);color:#fff;border-radius:9px;padding:10px 18px;font:inherit;font-weight:700;cursor:pointer}
+</style>
+<div class="mt-wrap">
+  <div style="margin-bottom:12px"><a href="/support" style="color:var(--t1,#2f74ff);text-decoration:none">← My support</a></div>
+  <div class="mt-top">
+    <h2>{{ ticket.subject or '(no subject)' }}</h2>
+    <span class="pill {{ ticket.status }}" style="margin-left:auto">{{ ticket.status|capitalize }}</span>
+  </div>
+
+  <div class="mt-thread">
+    {% for r in replies %}
+    <div class="mt-msg {% if r.author and r.author.startswith('Support') %}staff{% endif %}">
+      <div><span class="who">{{ r.author or 'You' }}</span><span class="when">{{ r.created_at.strftime('%d %b %Y, %H:%M') if r.created_at else '' }}</span></div>
+      <div class="body">{{ r.body }}</div>
+    </div>
+    {% endfor %}
+    {% if not replies %}<div class="mt-msg" style="color:var(--text-muted)">No messages yet.</div>{% endif %}
+  </div>
+
+  {% if ticket.status != 'closed' %}
+  <form class="mt-reply" method="post" action="/support/{{ ticket.id }}/reply">
+    <textarea name="body" required placeholder="Add a reply…"></textarea>
+    <button type="submit">Send reply</button>
+  </form>
+  {% else %}
+  <div class="mt-reply" style="color:var(--text-muted)">This request is closed. Create a new request if you still need help.</div>
+  {% endif %}
+</div>
+{% endblock %}

@@ -47,6 +47,7 @@ def register(app, d):
     db_connect = d["db_connect"]
     templates = d["templates"]
     require_admin = d["require_admin"]
+    get_current_user = d["get_current_user"]
 
     # Auto-create tables (idempotent). Never crash the app if the DB refuses.
     try:
@@ -166,5 +167,83 @@ def register(app, d):
                 cur.execute("UPDATE public.dn_support_tickets SET status=%s, updated_at=now() WHERE id=%s",
                             (status, tid))
         return RedirectResponse("/support-desk/" + str(tid), status_code=303)
+
+    # ================= CUSTOMER SIDE (any signed-in non-admin user) =================
+    def _me(request):
+        u = get_current_user(request)
+        if not u:
+            return None, None, None
+        return u, (u.get("email") or "").strip().lower(), (u.get("name") or "Customer")
+
+    @app.get("/support")
+    def my_support(request: Request):
+        u, email, name = _me(request)
+        if not u:
+            return RedirectResponse("/login", status_code=302)
+        with db_connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("""SELECT t.*, (SELECT COUNT(*) FROM public.dn_support_replies r
+                                 WHERE r.ticket_id=t.id) AS replies
+                               FROM public.dn_support_tickets t
+                               WHERE lower(t.customer_email)=%s ORDER BY t.updated_at DESC LIMIT 300""", (email,))
+                tickets = [dict(r) for r in cur.fetchall()]
+        return templates.TemplateResponse(request=request, name="my_support.html", context={
+            "user": u, "tickets": tickets})
+
+    @app.post("/support/new")
+    def my_support_new(request: Request, subject: str = Form(...), message: str = Form(""),
+                       priority: str = Form("normal")):
+        u, email, name = _me(request)
+        if not u:
+            raise HTTPException(401, "Sign in required")
+        if priority not in PRIORITIES:
+            priority = "normal"
+        with db_connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("""INSERT INTO public.dn_support_tickets(customer_email,customer_name,subject,priority,status)
+                               VALUES (%s,%s,%s,%s,'open') RETURNING id""",
+                            (email, name, subject.strip()[:300], priority))
+                tid = cur.fetchone()["id"]
+                if message.strip():
+                    cur.execute("""INSERT INTO public.dn_support_replies(ticket_id,author,body)
+                                   VALUES (%s,%s,%s)""", (tid, name, message.strip()[:5000]))
+        return RedirectResponse("/support/" + str(tid), status_code=303)
+
+    @app.get("/support/{tid}")
+    def my_support_ticket(request: Request, tid: str):
+        u, email, name = _me(request)
+        if not u:
+            return RedirectResponse("/login", status_code=302)
+        try:
+            uuid.UUID(tid)
+        except ValueError:
+            raise HTTPException(404, "Ticket not found")
+        with db_connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT * FROM public.dn_support_tickets WHERE id=%s AND lower(customer_email)=%s", (tid, email))
+                ticket = cur.fetchone()
+                if not ticket:
+                    raise HTTPException(404, "Ticket not found")
+                ticket = dict(ticket)
+                cur.execute("SELECT * FROM public.dn_support_replies WHERE ticket_id=%s ORDER BY created_at", (tid,))
+                replies = [dict(r) for r in cur.fetchall()]
+        return templates.TemplateResponse(request=request, name="my_support_ticket.html", context={
+            "user": u, "ticket": ticket, "replies": replies})
+
+    @app.post("/support/{tid}/reply")
+    def my_support_reply(request: Request, tid: str, body: str = Form(...)):
+        u, email, name = _me(request)
+        if not u:
+            raise HTTPException(401, "Sign in required")
+        if body.strip():
+            with db_connect() as conn:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT id FROM public.dn_support_tickets WHERE id=%s AND lower(customer_email)=%s", (tid, email))
+                    if not cur.fetchone():
+                        raise HTTPException(404, "Ticket not found")
+                    cur.execute("""INSERT INTO public.dn_support_replies(ticket_id,author,body)
+                                   VALUES (%s,%s,%s)""", (tid, name, body.strip()[:5000]))
+                    cur.execute("UPDATE public.dn_support_tickets SET status='open', updated_at=now() WHERE id=%s", (tid,))
+        return RedirectResponse("/support/" + str(tid), status_code=303)
 
     return {"ok": True}
