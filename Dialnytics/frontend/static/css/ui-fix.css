@@ -1,0 +1,63 @@
+/* Dialnytics UI consistency layer (v1). Loaded after glass.css / layout-v2.css.
+   One look for every form field and button inside page content, admin and agent, dark + light:
+   44px height, 12px radius, same border, placeholder, focus ring, select arrow and date picker.
+   Bespoke wrappers (.ac-kvrow, .ac-search, .ac-money, header search, dial pad) are left to their own CSS. */
+body.glass-ui{--uf-h:44px;--uf-r:12px;--uf-bd:var(--g-line,rgba(255,255,255,.16));--uf-bg:var(--field-bg,rgba(255,255,255,.08));--uf-chev:%239aa5cc;--uf-focus:rgba(124,131,255,.28)}
+body.glass-ui.light-theme{--uf-chev:%23444d78;--uf-focus:rgba(90,96,240,.22)}
+/* --- text fields, selects, textareas --- */
+body.glass-ui :is(.shell-main,dialog,.user-drawer,.dn-drawer,.ac-modal,.cm-drawer,.dn-modal-card) :is(input,select,textarea):not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]):not([type=color]):not([type=hidden]):not([type=submit]):not([type=button]):not([type=image]):not([type=reset]):not(:where(.ac-kvrow,.ac-search,.ac-money,.money-field,.premium-search,.shell-search,.pn-field,.dial-rail,table) *){
+  box-sizing:border-box;min-height:var(--uf-h);padding:0 14px;border:1px solid var(--uf-bd) !important;border-radius:var(--uf-r) !important;
+  background-color:var(--uf-bg) !important;color:var(--text-primary) !important;font:inherit;font-size:13.5px;line-height:1.3;
+  box-shadow:none !important;transition:border-color .15s,box-shadow .15s,background-color .15s;-webkit-appearance:none;appearance:none}
+body.glass-ui :is(.shell-main,dialog,.user-drawer,.dn-drawer,.ac-modal,.cm-drawer,.dn-modal-card) textarea:not(:where(.ac-kvrow) *){padding:12px 14px;min-height:96px;line-height:1.5;resize:vertical}
+body.glass-ui :is(.shell-main,dialog,.user-drawer,.dn-drawer,.ac-modal,.cm-drawer,.dn-modal-card) select:not(:where(.ac-kvrow,table) *){
+  padding-right:40px;cursor:pointer;background-repeat:no-repeat !important;background-position:right 14px center !important;background-size:12px !important;
+  background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'><path d='M1 1.5l5 5 5-5' fill='none' stroke='%239aa5cc' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/></svg>") !important}
+body.glass-ui.light-theme :is(.shell-main,dialog) select:not(:where(.ac-kvrow,table) *){background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'><path d='M1 1.5l5 5 5-5' fill='none' stroke='%23444d78' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/></svg>") !important}
+body.glass-ui :is(.shell-main,dialog,.user-drawer,.dn-drawer,.ac-modal) :is(input,select,textarea):not([type=checkbox]):not([type=radio]):not([type=range]):not(:where(.ac-kvrow,.ac-search,.ac-money,.money-field,.premium-search,.shell-search,.pn-field,.dial-rail,table) *):hover{border-color:rgba(170,176,255,.5) !important}
+body.glass-ui :is(.shell-main,dialog,.user-drawer,.dn-drawer,.ac-modal) :is(input,select,textarea):not([type=checkbox]):not([type=radio]):not([type=range]):not(:where(.ac-kvrow,.ac-search,.ac-money,.money-field,.premium-search,.shell-search,.pn-field,.dial-rail,table) *):focus{outline:none;border-color:#8b94ff !important;box-shadow:0 0 0 3px var(--uf-focus) !important}
+body.glass-ui .shell-main :is(input,textarea)::placeholder{color:var(--text-muted);opacity:.85}
+body.glass-ui :is(.shell-main,dialog) :is(input,select,textarea):disabled,body.glass-ui :is(.shell-main,dialog) :is(input,textarea)[readonly]{opacity:.7;cursor:not-allowed}
+body.glass-ui :is(select,.shell-main select) option{background:#141b36;color:#eef2ff}
+body.glass-ui.light-theme :is(select,.shell-main select) option{background:#fff;color:#141a3a}
+/* date / time pickers */
+body.glass-ui .shell-main input[type=date],body.glass-ui .shell-main input[type=time],body.glass-ui .shell-main input[type=datetime-local],body.glass-ui .shell-main input[type=month]{color-scheme:dark;min-width:150px}
+body.glass-ui.light-theme .shell-main input[type=date],body.glass-ui.light-theme .shell-main input[type=time],body.glass-ui.light-theme .shell-main input[type=datetime-local]{color-scheme:light}
+body.glass-ui .shell-main input[type=number]{-moz-appearance:textfield}
+/* checkbox / radio / range: one accent everywhere */
+body.glass-ui .shell-main :is(input[type=checkbox],input[type=radio]){accent-color:#7c83ff}
+body.glass-ui .shell-main input[type=range]{accent-color:#7c83ff}
+body.glass-ui .shell-main input[type=file]{font:inherit;font-size:13px;color:var(--text-secondary)}
+body.glass-ui .shell-main input[type=file]::file-selector-button{margin-right:12px;border:1px solid var(--uf-bd);background:var(--g-fill);color:var(--text-primary);border-radius:10px;padding:8px 14px;font:inherit;font-size:12.5px;font-weight:600;cursor:pointer}
+/* compact inputs that live inside tables keep a tidy small size */
+body.glass-ui .shell-main table :is(input,select):not([type=checkbox]):not([type=radio]){min-height:34px;padding:0 10px;border-radius:10px !important;font-size:12.5px}
+/* --- wrapped fields (label-row layout, search boxes, money fields): flat input inside a styled wrapper --- */
+body.glass-ui .shell-main :is(.ac-kvrow,.ac-search,.ac-money,.money-field).ac-kvrow :is(input,select,textarea):not([type=checkbox]):not([type=radio]),
+body.glass-ui .shell-main .ac-kvrow.ac-kvrow :is(input,select,textarea):not([type=checkbox]):not([type=radio]),
+body.glass-ui .shell-main .ac-search.ac-search input[type],
+body.glass-ui .shell-main .ac-money.ac-money input[type]{background:transparent !important;border:0 !important;border-radius:0 !important;box-shadow:none !important;min-height:0 !important;height:auto;padding:4px 0 !important;color:var(--text-primary) !important;-webkit-appearance:none;appearance:none}
+body.glass-ui .shell-main .ac-search.ac-search input[type]{padding:12px 0 !important}
+body.glass-ui .shell-main .ac-money.ac-money input[type]{padding:12px 0 !important;width:100%}
+body.glass-ui .shell-main .ac-kvrow.ac-kvrow select:not([multiple]){padding-right:26px !important;cursor:pointer;background-repeat:no-repeat !important;background-position:right 2px center !important;background-size:12px !important;
+  background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'><path d='M1 1.5l5 5 5-5' fill='none' stroke='%239aa5cc' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/></svg>") !important}
+body.glass-ui .shell-main .ac-kvrow.ac-kvrow input:focus,body.glass-ui .shell-main .ac-kvrow.ac-kvrow select:focus{box-shadow:none !important;border:0 !important;outline:none}
+/* empty-looking fields in label rows get a visible hint */
+body.glass-ui .shell-main .ac-kvrow input::placeholder{color:var(--text-muted);opacity:.9}
+/* --- buttons: same height / radius / look in page content (header, dial pad and icon buttons untouched) --- */
+body.glass-ui .shell-main :is(.btn,.btn-primary,.btn-secondary,.btn-blue,.btn-danger,.cm-btn,.cm-btn-alt,.drawer-action,.drawer-delete,.premium-edit,.dn-btn-ghost,.dn-btn-danger,.extra-btn,button[type=submit]:not(.header-icon):not(.ac-btn):not(.ac-dots)){
+  min-height:var(--uf-h);padding:0 20px;border-radius:var(--uf-r) !important;font-size:13.5px;font-weight:600;line-height:1.2;display:inline-flex;align-items:center;justify-content:center;gap:8px;width:auto;text-decoration:none;white-space:nowrap}
+body.glass-ui .shell-main :is(.btn-primary,.cm-btn:not(.cm-btn-alt),.btn-blue,button[type=submit]:not(.cm-btn-alt):not(.btn-secondary):not(.btn-danger):not(.ac-btn):not(.ac-dots)){
+  background:linear-gradient(135deg,#4f7cff,#7c5cff) !important;border:1px solid transparent !important;color:#fff !important;box-shadow:0 10px 26px rgba(79,124,255,.34) !important}
+body.glass-ui .shell-main :is(.btn-secondary,.cm-btn-alt,.dn-btn-ghost,.premium-edit,.extra-btn,.btn:not(.btn-primary):not(.btn-blue)){background:rgba(255,255,255,.06) !important;border:1px solid var(--uf-bd) !important;color:var(--text-primary) !important;box-shadow:none !important}
+body.glass-ui.light-theme .shell-main :is(.btn-secondary,.cm-btn-alt,.dn-btn-ghost,.premium-edit,.extra-btn,.btn:not(.btn-primary):not(.btn-blue)){background:rgba(255,255,255,.8) !important}
+body.glass-ui .shell-main :is(.btn-danger,.dn-btn-danger){background:linear-gradient(135deg,#f0556b,#e23d8f) !important;border:1px solid transparent !important;color:#fff !important}
+/* small buttons stay small but keep the same radius */
+body.glass-ui.glass-ui .shell-main :is(.btn.btn-sm,.btn-sm,.premium-edit,.drawer-action,.drawer-delete,.um-mini,table .btn,table .cm-btn,table .cm-btn-alt){min-height:34px;padding:0 14px;font-size:12.5px;border-radius:10px !important}
+/* full-width primary buttons are a normal-height block, not a giant pill */
+body.glass-ui .shell-main .btn-primary{width:100%}
+body.glass-ui .shell-main .btn-primary[style*="width:auto"],body.glass-ui .shell-main .users-hero .btn-primary{width:auto}
+/* labels */
+body.glass-ui .shell-main :is(.field,.cm-field,.um-form) > label,body.glass-ui .shell-main .field label{font-size:12px;font-weight:600;color:var(--text-secondary);letter-spacing:.01em}
+body.glass-ui .shell-main .ac-kvrow.ac-kvrow.ac-kvrow select:not([multiple]):not([size]){background-color:transparent !important;background-repeat:no-repeat !important;background-position:right 2px center !important;background-size:12px !important;
+  background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'><path d='M1 1.5l5 5 5-5' fill='none' stroke='%239aa5cc' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/></svg>") !important}
+body.glass-ui.glass-ui :is(.shell-main,dialog,.user-drawer,.ac-modal) textarea:not(:where(.ac-kvrow,table) *){min-height:96px;padding:12px 14px;line-height:1.5}

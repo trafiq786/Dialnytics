@@ -1,5 +1,5 @@
 {% extends "base.html" %}{% block title %}Customers — Dialnytics{% endblock %}{% block page_title %}Customers{% endblock %}{% block content %}
-<link rel="stylesheet" href="/static/css/admin-ui.css?v=1">
+<link rel="stylesheet" href="/static/css/admin-ui.css?v=2">
 {% macro fmt_secs(s) %}{% set s = (s or 0)|int %}{% if s >= 3600 %}{{ s // 3600 }}h {{ (s % 3600) // 60 }}m{% else %}{{ s // 60 }}m {{ s % 60 }}s{% endif %}{% endmacro %}
 {% macro delta(now, before) %}{% if before and before > 0 %}{% set d = ((now - before) * 100 / before)|round(1) %}<span class="ac-delta {{ 'up' if d > 0 else ('down' if d < 0 else 'flat') }}">{{ '↑' if d > 0 else ('↓' if d < 0 else '•') }} {{ d|abs }}%</span>{% else %}<span class="ac-delta flat">new</span>{% endif %}{% endmacro %}
 <div class="ac-page" id="acCustomers">

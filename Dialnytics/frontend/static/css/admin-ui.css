@@ -188,3 +188,9 @@ dialog.ag-modal input:not([type=checkbox]),dialog.ag-modal select,.cm-drawer inp
 body.glass-ui .shell-main .ac-kvrow input[type],body.glass-ui .shell-main .ac-kvrow select,body.glass-ui .shell-main .ac-kvrow textarea{background:transparent!important;border:0!important;box-shadow:none!important;border-radius:0!important;padding:4px 0!important}
 .ac-page #switchProviderSel{min-width:260px;padding:11px 14px}
 .ac-page #numProvider,.ac-page #numSelect,.ac-page #numManual{width:100%}
+/* hero card is always dark navy: keep its text light in the light theme too */
+body .ac-hero h1,body .ac-hero .ac-tile b{color:#fff!important}
+body .ac-hero .sub{color:#b4bfe6!important}
+body .ac-hero .ac-tile small{color:#9fb0e6!important}
+body.light-theme .ac-tab.on{color:#4a56e0}
+body.light-theme .ac-hero .ac-btn:not(.primary){color:#141a3a}
