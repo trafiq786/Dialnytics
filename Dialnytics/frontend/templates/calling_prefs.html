@@ -3,6 +3,29 @@
 {% block content %}
 <div class="page-head"><div><h1>Calling Preferences</h1><p class="muted">Choose how incoming calls ring and whether calls are recorded automatically.</p></div></div>
 
+{% if user.provider == 'echodial' %}
+<section class="panel prefs-card" id="phoneLineCard">
+  <div class="prefs-head"><span class="prefs-ico" aria-hidden="true">📶</span><div><h2>Fix incoming calls</h2><p class="muted">Phone rings for the caller but nothing shows up here, or calls will not connect? Reset refreshes your phone line. It takes a few seconds.</p></div></div>
+  <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:10px">
+    <button type="button" class="dn-btn" id="phoneLineResetBtn">Reset connection</button>
+    <span class="muted" id="phoneLineResetMsg"></span>
+  </div>
+  <script>
+  (function () {
+    var b = document.getElementById('phoneLineResetBtn'), m = document.getElementById('phoneLineResetMsg');
+    if (!b) return;
+    b.addEventListener('click', async function () {
+      if (!window.dnResetLine) { m.textContent = 'Phone line is not loaded on this page. Reload and try again.'; return; }
+      b.disabled = true; b.textContent = 'Resetting...'; m.textContent = '';
+      try { await window.dnResetLine(); m.textContent = 'Done. Your line is reconnecting.'; }
+      catch (e) { m.textContent = 'Could not reset. Reload the page.'; }
+      finally { b.disabled = false; b.textContent = 'Reset connection'; }
+    });
+  })();
+  </script>
+</section>
+{% endif %}
+
 <section class="panel prefs-card">
   <div class="prefs-head"><span class="prefs-ico" aria-hidden="true">🔔</span><div><h2>Ringtone</h2><p class="muted">Plays in this browser when a call comes in.</p></div></div>
   <div class="tone-grid" role="radiogroup" aria-label="Ringtone">

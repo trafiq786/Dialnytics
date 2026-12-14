@@ -1,0 +1,136 @@
+/* Dialnytics layout v2: icon rail + reorganised header + dialer rail.
+   Only layout/placement. Colours come from the existing Dialnytics theme. */
+
+.sr-only { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* ---------- Header ---------- */
+.shell-search { position: relative; }
+.search-kbd {
+    font: 600 11px/1 Inter, system-ui, sans-serif; letter-spacing: .3px;
+    padding: 5px 8px; border-radius: 7px; border: 1px solid var(--g-line, rgba(255,255,255,.18));
+    color: var(--text-muted, #9aa4bd); background: rgba(255,255,255,.04); white-space: nowrap;
+}
+.shell-tools { display: flex; align-items: center; gap: 10px; }
+.shell-tools .refer-btn { display: inline-flex; align-items: center; gap: 6px; }
+.shell-tools .header-icon { display: inline-grid; place-items: center; }
+.shell-tools .header-icon .dn-ic { display: block; }
+.avatar-chev { display: inline-grid; place-items: center; margin-left: -6px; color: var(--text-muted, #9aa4bd); pointer-events: none; }
+
+/* Full logo stays in the header even when the menu is an icon rail */
+@media (min-width: 641px) {
+    body.rail-ui.nav-collapsed .brand .brand-icon { display: none !important; }
+    body.rail-ui.nav-collapsed .brand .brand-logo-dark { display: block !important; }
+    body.rail-ui.nav-collapsed .brand .brand-logo-light { display: none !important; }
+    body.rail-ui.nav-collapsed.light-theme .brand .brand-logo-dark { display: none !important; }
+    body.rail-ui.nav-collapsed.light-theme .brand .brand-logo-light { display: block !important; }
+}
+
+/* ---------- Left icon rail (agents) ---------- */
+body.rail-ui .shell-nav { padding: 10px 8px; }
+body.rail-ui .shell-nav nav { gap: 4px; }
+body.rail-ui .shell-nav a, body.rail-ui .nav-settings { gap: 12px; min-height: 42px; }
+body.rail-ui .shell-nav .ni-svg { display: inline-grid; place-items: center; width: 22px; flex: 0 0 22px; }
+body.rail-ui .nav-collapse { display: grid; place-items: center; margin: 0 0 10px; transition: transform .2s ease; }
+body.rail-ui:not(.nav-collapsed) .nav-collapse { transform: rotate(180deg); margin-left: auto; }
+
+body.rail-ui.nav-collapsed .shell-body { grid-template-columns: 72px 1fr 320px; }
+body.rail-ui.nav-collapsed .shell-nav { align-items: center; }
+body.rail-ui.nav-collapsed .shell-nav nav { align-items: center; }
+body.rail-ui.nav-collapsed .shell-nav :is(a, .nav-settings) {
+    width: 44px; height: 44px; min-height: 44px; padding: 0 !important; justify-content: center; position: relative;
+}
+body.rail-ui.nav-collapsed .shell-nav .nl { display: none; }
+body.rail-ui.nav-collapsed .shell-nav a:hover { translate: none; }
+body.rail-ui.nav-collapsed .shell-nav .nav-sms-badge { position: absolute; top: 2px; right: 2px; margin: 0; }
+/* Hover label next to the icon when collapsed */
+body.rail-ui.nav-collapsed .shell-nav :is(a, .nav-settings)::after {
+    content: attr(title); position: absolute; left: calc(100% + 10px); top: 50%; transform: translateY(-50%);
+    padding: 5px 10px; border-radius: 8px; font-size: 12px; white-space: nowrap; pointer-events: none;
+    background: #10163a; color: #fff; border: 1px solid rgba(255,255,255,.12); opacity: 0; transition: opacity .15s; z-index: 40;
+}
+body.rail-ui.nav-collapsed .shell-nav :is(a, .nav-settings):hover::after { opacity: 1; }
+
+/* ---------- Dialer rail ---------- */
+body.rail-ui .dial-rail .your-number {
+    position: relative; text-align: left !important; display: flex; flex-direction: column; gap: 2px;
+    padding: 12px 16px !important; border-radius: 16px !important;
+}
+body.rail-ui .dial-rail .your-number .rail-label { font-size: 12px; color: var(--text-muted); }
+body.rail-ui .dial-rail .your-number strong { font-size: 17px; }
+.line-dot {
+    position: absolute; right: 16px; top: 50%; transform: translateY(-50%);
+    width: 9px; height: 9px; border-radius: 50%; background: #f59e0b; box-shadow: 0 0 0 4px rgba(245,158,11,.18);
+}
+.line-dot[data-state="ok"] { background: #22c55e; box-shadow: 0 0 0 4px rgba(34,197,94,.18); }
+.line-dot[data-state="bad"] { background: #ef4444; box-shadow: 0 0 0 4px rgba(239,68,68,.18); }
+body.rail-ui .rail-line-status { font-size: 11px; color: var(--text-muted) !important; text-align: right; margin: -4px 4px 8px; min-height: 14px; }
+body.rail-ui .rail-line-status[style*="success"] { color: var(--text-muted) !important; }
+
+body.rail-ui .dial-rail .pn-row { display: flex; align-items: stretch; gap: 8px; }
+body.rail-ui .dial-rail .pn-row .pn-field { flex: 1; min-width: 0; }
+body.rail-ui .dial-rail .pn-cc, body.rail-ui .dial-rail .pn-hint { display: none !important; }
+body.rail-ui .dial-rail .pn-field input { text-align: center; }
+body.rail-ui .dial-rail .pn-paste-out {
+    position: static !important; transform: none !important; height: auto; flex: 0 0 50px; width: 50px; display: grid; place-items: center; border-radius: 14px;
+    border: 1px solid var(--g-line, rgba(255,255,255,.18)); background: var(--g-fill, rgba(255,255,255,.06)); color: var(--text-primary); cursor: pointer;
+}
+body.rail-ui .dial-rail .pn-row + .dial-pad, body.rail-ui .dial-rail .pn-hint + .dial-pad { margin-top: 14px; }
+body.rail-ui .dial-rail #padBody .call-actions { justify-content: center; gap: 22px; }
+
+/* ---------- Record card (in-call) ---------- */
+.rec-card {
+    display: flex; align-items: center; justify-content: space-between; gap: 14px;
+    width: 100%; max-width: 230px; margin: 4px auto 16px; padding: 10px 10px 10px 16px; border-radius: 22px;
+    border: 1px solid var(--g-line, rgba(255,255,255,.14)); background: var(--g-fill, rgba(255,255,255,.06));
+}
+.rec-card-info { display: flex; align-items: center; gap: 10px; }
+.rec-card-label { font-size: 14px; font-weight: 600; color: var(--text-primary); }
+.rec-wave { display: inline-flex; align-items: center; gap: 2px; height: 14px; }
+.rec-wave i { width: 3px; height: 6px; border-radius: 2px; background: var(--text-muted); }
+.rec-wave i:nth-child(2), .rec-wave i:nth-child(4) { height: 10px; }
+.rec-wave i:nth-child(3) { height: 14px; }
+.rec-card-btn {
+    width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; cursor: pointer;
+    border: 1px solid var(--g-line, rgba(255,255,255,.18)); background: rgba(255,255,255,.06); padding: 0;
+}
+.rec-dot { width: 14px; height: 14px; border-radius: 50%; background: #ef4444; transition: border-radius .15s; }
+.rec-card-btn.recording .rec-dot { border-radius: 3px; }
+.rec-card:has(.recording) .rec-wave i { background: #ef4444; animation: recw 1s ease-in-out infinite; }
+.rec-card:has(.recording) .rec-wave i:nth-child(2n) { animation-delay: .2s; }
+@keyframes recw { 50% { transform: scaleY(.45); } }
+
+/* Tablet / mobile keep the existing responsive layout */
+@media (max-width: 1100px) {
+    body.rail-ui.nav-collapsed .shell-body { grid-template-columns: 72px 1fr; }
+}
+body.rail-ui .dial-rail .pn-row .pn-field input { padding-left: 10px !important; padding-right: 30px !important; }
+body.rail-ui .dial-rail .pn-row .pn-field input::placeholder { font-size: 14px; font-weight: 500; letter-spacing: .2px; }
+#inCallView .incall-grid > .incall-btn[hidden] { display: none !important; }
+body.rail-ui .dial-rail .pn-row .pn-field input { padding: 0 8px !important; font-size: 16px; }
+body.rail-ui .dial-rail .pn-row .pn-field input::placeholder { font-size: 13px !important; }
+body #dialRail #inCallView .incall-grid > .incall-btn:last-child { grid-column: auto; justify-self: auto; }
+
+/* ---- alignment pass: call row sits on the keypad grid ----
+   Backspace is under "#", the green call button is centred under "0", exactly like a phone. */
+body.rail-ui .dial-rail #padBody .call-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:center;justify-items:center;gap:0 8px;width:100%;max-width:280px;margin:0 auto}
+body.rail-ui .dial-rail #padBody .call-actions #callBtn{grid-column:2;grid-row:1}
+body.rail-ui .dial-rail #padBody .call-actions .call-btn.gray{grid-column:3;grid-row:1;width:48px;height:48px;min-width:0;padding:0;background:transparent !important;border:0 !important;box-shadow:none !important;color:var(--text-secondary) !important;animation:none}
+body.rail-ui .dial-rail #padBody .call-actions .call-btn.gray:hover{color:var(--text-primary) !important;background:rgba(255,255,255,.08) !important}
+body.rail-ui .dial-rail.fit-1 #padBody .call-actions{max-width:236px}
+body.rail-ui .dial-rail.fit-2 #padBody .call-actions{max-width:206px}
+body.rail-ui .dial-rail.fit-3 #padBody .call-actions{max-width:184px}
+body.rail-ui .dial-rail.fit-4 #padBody .call-actions{max-width:162px}
+@media (max-width:1100px) and (max-height:520px){body.rail-ui .dial-rail #padBody .call-actions{display:flex;max-width:none;justify-content:center;gap:22px}
+  body.rail-ui .dial-rail #padBody .call-actions .call-btn.gray{width:44px;height:44px}}
+/* number row, status and call result text: same centre line and spacing */
+body.rail-ui .dial-rail #callStatus{text-align:center;margin-top:14px !important;min-height:18px}
+body.rail-ui .dial-rail #rtcStatus{text-align:center !important;margin:2px 0 10px !important}
+body.rail-ui .dial-rail .pn-row{width:100%;max-width:280px;margin:0 auto}
+body.rail-ui .dial-rail .pn-row .pn-field input::placeholder{font-size:12.5px !important;text-overflow:ellipsis}
+body.rail-ui .dial-rail .pn-paste-out{flex:0 0 auto;width:44px;min-height:44px;display:grid;place-items:center;padding:0;border-radius:14px}
+/* in-call: equal-size controls on an even grid, record card and hang-up centred */
+#dialRail #inCallView .incall-grid{justify-items:center;align-items:start}
+#dialRail #inCallView .incall-btn{width:100%;max-width:88px}
+#dialRail #inCallView .incall-btn svg{flex:none}
+#dialRail #inCallView .hangup-big{margin:6px auto 0;flex:none}
+#dialRail #inCallView .rec-card{width:100%;max-width:280px;box-sizing:border-box}

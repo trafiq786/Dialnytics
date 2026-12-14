@@ -644,7 +644,6 @@ function markEnded(reason) {
             echoUA.on('registered', () => {
                 if (echoUA !== thisUA) return;
                 lineLog('registered');
-                addResetLineButton();
                 rtcStatus.textContent = 'Ready'; rtcStatus.style.color = 'var(--success)';
                 const params = new URLSearchParams(location.search);
                 if (params.get('call') === '1' && input.value && !window._autoDialed) { window._autoDialed = true; makeCall(); }
@@ -685,6 +684,18 @@ function markEnded(reason) {
         try { if (echoUA.isConnected && echoUA.isConnected()) echoUA.register(); else await bootEcho(); } catch (e) { await bootEcho(); }
     }
     window.dnResetLine = resetLine;
+    // Green / amber / red dot in the "Your number" card mirrors the line status text.
+    (function watchLineStatus() {
+        const dot = document.getElementById('lineDot');
+        if (!dot || !rtcStatus) return;
+        const paint = () => {
+            const t = (rtcStatus.textContent || '').toLowerCase();
+            dot.dataset.state = /ready|incoming/.test(t) ? 'ok' : (/error|failed|not connected|missing/.test(t) ? 'bad' : 'wait');
+            dot.title = rtcStatus.textContent;
+        };
+        paint();
+        new MutationObserver(paint).observe(rtcStatus, { childList: true, characterData: true, subtree: true });
+    })();
     function addResetLineButton() {
         if (!rtcStatus || document.getElementById('dnResetLine')) return;
         const b = document.createElement('button');
