@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}Lead — Dialnytics{% endblock %}
+{% block page_title %}Lead Workspace{% endblock %}
+{% block content %}
+<style>
+.lw-grid{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:18px;align-items:start}
+@media(max-width:900px){.lw-grid{grid-template-columns:1fr}}
+.lw-card{border:1px solid var(--border);border-radius:14px;padding:18px;background:var(--surface-2,rgba(255,255,255,.03));margin-bottom:16px}
+.lw-card h3{margin:0 0 12px;font-size:15px}
+.lw-row{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid var(--border);font-size:14px}
+.lw-row:last-child{border-bottom:0}.lw-row .k{color:var(--text-muted)}
+.lw-stages{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.lw-stage{padding:6px 11px;border-radius:999px;border:1px solid var(--border);color:var(--text-muted);font-size:12px;font-weight:600;background:none;cursor:pointer;font-family:inherit}
+.lw-stage.on{background:var(--t1,#2f74ff);border-color:transparent;color:#fff}
+.lw-note{border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-bottom:10px;background:var(--surface,rgba(255,255,255,.02))}
+.lw-note .who{font-weight:700;font-size:13px}.lw-note .when{color:var(--text-muted);font-size:12px;margin-left:8px}
+.lw-note .body{margin-top:6px;white-space:pre-wrap;line-height:1.5}
+textarea.lw-ta{width:100%;min-height:80px;padding:11px 12px;border:1px solid var(--border);border-radius:9px;background:var(--surface,rgba(255,255,255,.02));color:var(--text);font:inherit;margin-bottom:10px}
+.lw-btn{border:0;background:var(--t1,#2f74ff);color:#fff;border-radius:9px;padding:9px 16px;font:inherit;font-weight:700;cursor:pointer}
+</style>
+
+<div style="margin-bottom:12px"><a href="/inquiries" style="color:var(--t1,#2f74ff);text-decoration:none">← Inquiries</a></div>
+
+<div class="lw-grid">
+  <div>
+    <div class="lw-card">
+      <h3>{{ lead.name or '—' }}{% if lead.company %} · {{ lead.company }}{% endif %}</h3>
+      <div class="lw-stages">
+        {% for s in stages %}
+        <form method="post" action="/inquiries/{{ lead.id }}/stage" style="display:inline">
+          <input type="hidden" name="stage" value="{{ s }}">
+          <button class="lw-stage {% if lead.stage==s %}on{% endif %}" type="submit">{{ stage_label[s] }}</button>
+        </form>
+        {% endfor %}
+      </div>
+      <div class="lw-row"><span class="k">Email</span><span>{{ lead.email or '—' }}</span></div>
+      <div class="lw-row"><span class="k">Phone</span><span>{{ lead.phone or '—' }}</span></div>
+      <div class="lw-row"><span class="k">Source</span><span>{{ lead.source }}</span></div>
+      <div class="lw-row"><span class="k">Assignee</span><span>{{ lead.assignee or '—' }}</span></div>
+      <div class="lw-row"><span class="k">Received</span><span>{{ lead.created_at.strftime('%d %b %Y, %H:%M') if lead.created_at else '—' }}</span></div>
+      {% if lead.message %}<div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border)"><div class="k" style="color:var(--text-muted);font-size:12px;margin-bottom:6px">Message</div>{{ lead.message }}</div>{% endif %}
+    </div>
+
+    <div class="lw-card">
+      <h3>Activity & notes</h3>
+      <form method="post" action="/inquiries/{{ lead.id }}/note">
+        <textarea class="lw-ta" name="body" required placeholder="Log a call, note or next step…"></textarea>
+        <button class="lw-btn" type="submit">Add note</button>
+      </form>
+      <div style="margin-top:14px">
+        {% for n in notes %}
+        <div class="lw-note"><div><span class="who">{{ n.author or 'Admin' }}</span><span class="when">{{ n.created_at.strftime('%d %b %Y, %H:%M') if n.created_at else '' }}</span></div><div class="body">{{ n.body }}</div></div>
+        {% endfor %}
+        {% if not notes %}<div style="color:var(--text-muted)">No activity yet.</div>{% endif %}
+      </div>
+    </div>
+  </div>
+
+  <div>
+    <div class="lw-card">
+      <h3>Current stage</h3>
+      <div style="font-size:22px;font-weight:700">{{ stage_label.get(lead.stage, lead.stage) }}</div>
+      <p style="color:var(--text-muted);font-size:13px;margin:8px 0 0">Click a stage on the left to move this lead through the pipeline: New → Contacted → Qualified → Demo → Proposal → Won.</p>
+    </div>
+  </div>
+</div>
+{% endblock %}

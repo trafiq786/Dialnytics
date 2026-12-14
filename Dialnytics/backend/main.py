@@ -46,6 +46,11 @@ import connexcs_dialer as cxd  # noqa: E402  (ConnexCS predictive dialer: Script
 import website_orders as wo  # noqa: E402  (orders from the marketing website)
 import partners as pb  # noqa: E402  (white-label partners: wallet + seats)
 import announcements as an  # noqa: E402  (admin announcements: popup, banner, bell)
+import support_desk as sd  # noqa: E402  (support tickets: DialSyx-style Support Desk)
+import inquiries as iq  # noqa: E402  (sales leads + Lead Workspace)
+import team_messages as tmsg  # noqa: E402  (internal team chat)
+import demo_accounts as dma  # noqa: E402  (timed-trial board)
+import new_signups as nsg  # noqa: E402  (public self-signup + admin review)
 import mailer  # noqa: E402  (tiny SMTP sender, used by auto-invoice)
 import auto_invoice as ai  # noqa: E402  (renewal invoices emailed automatically)
 
@@ -8070,3 +8075,15 @@ _pb = pb.register(app, dict(
 _an = an.register(app, dict(
     db_connect=db_connect, templates=templates, get_current_user=get_current_user, require_admin=require_admin,
     brand_name=lambda: str(templates.env.globals.get("brand_name") or "Dialnytics")))
+
+_sd = sd.register(app, dict(
+    db_connect=db_connect, templates=templates, get_current_user=get_current_user, require_admin=require_admin))
+
+_iq = iq.register(app, dict(
+    db_connect=db_connect, templates=templates, get_current_user=get_current_user, require_admin=require_admin))
+_tmsg = tmsg.register(app, dict(
+    db_connect=db_connect, templates=templates, get_current_user=get_current_user, require_admin=require_admin))
+_dma = dma.register(app, dict(
+    db_connect=db_connect, templates=templates, get_current_user=get_current_user, require_admin=require_admin))
+_nsg = nsg.register(app, dict(
+    db_connect=db_connect, templates=templates, get_current_user=get_current_user, require_admin=require_admin))

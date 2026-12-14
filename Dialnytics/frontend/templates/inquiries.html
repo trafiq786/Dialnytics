@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block title %}Inquiries — Dialnytics{% endblock %}
+{% block page_title %}Inquiries{% endblock %}
+{% block content %}
+<style>
+.iq-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:4px 0 18px}
+@media(max-width:820px){.iq-stats{grid-template-columns:1fr}}
+.iq-stat{border:1px solid var(--border);border-radius:14px;padding:16px 18px;background:var(--surface-2,rgba(255,255,255,.03))}
+.iq-stat .lab{font-size:12px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.06em}
+.iq-stat .val{font-size:30px;font-weight:700;margin-top:6px}
+.iq-head{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:14px}
+.iq-tabs{display:flex;gap:6px;flex-wrap:wrap}
+.iq-tab{padding:7px 13px;border-radius:999px;border:1px solid var(--border);color:var(--text-muted);text-decoration:none;font-size:13px;font-weight:600}
+.iq-tab.active{background:var(--t1,#2f74ff);border-color:transparent;color:#fff}
+.iq-btn{margin-left:auto;border:0;background:var(--t1,#2f74ff);color:#fff;border-radius:10px;padding:10px 18px;font:inherit;font-weight:700;cursor:pointer}
+.iq-new{border:1px solid var(--border);border-radius:14px;padding:18px;background:var(--surface-2,rgba(255,255,255,.03));margin-bottom:18px}
+.iq-new .row{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px}
+@media(max-width:720px){.iq-new .row{grid-template-columns:1fr}}
+.iq-new label{display:block;font-size:12px;color:var(--text-muted);margin:0 0 5px}
+.iq-new input,.iq-new textarea{width:100%;padding:10px 12px;border:1px solid var(--border);border-radius:9px;background:var(--surface,rgba(255,255,255,.02));color:var(--text);font:inherit}
+.iq-new textarea{min-height:70px;margin-top:12px}
+.iq-table{width:100%;border-collapse:collapse}
+.iq-table th{text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--text-muted);padding:10px 12px;border-bottom:1px solid var(--border)}
+.iq-table td{padding:12px;border-bottom:1px solid var(--border);font-size:14px}
+.iq-table tr:hover td{background:rgba(130,160,200,.06)}
+.stg{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;background:rgba(56,189,248,.14);color:#38bdf8}
+.stg.won{background:rgba(34,197,94,.15);color:#22c55e}.stg.lost{background:rgba(239,68,68,.15);color:#ef4444}
+.iq-view{color:var(--t1,#2f74ff);text-decoration:none;font-weight:600}
+</style>
+
+<div class="iq-stats">
+  <div class="iq-stat"><div class="lab">Active leads</div><div class="val">{{ active }}</div></div>
+  <div class="iq-stat"><div class="lab">Won</div><div class="val" style="color:#22c55e">{{ counts.get('won',0) }}</div></div>
+  <div class="iq-stat"><div class="lab">Total</div><div class="val">{{ total }}</div></div>
+</div>
+
+<div class="iq-head">
+  <div class="iq-tabs">
+    <a class="iq-tab {% if stage=='all' %}active{% endif %}" href="/inquiries">All</a>
+    {% for s in stages %}<a class="iq-tab {% if stage==s %}active{% endif %}" href="/inquiries?stage={{ s }}">{{ stage_label[s] }}</a>{% endfor %}
+  </div>
+  <button class="iq-btn" type="button" onclick="var n=document.getElementById('iqNew');n.hidden=!n.hidden">+ New lead</button>
+</div>
+
+<form class="iq-new" id="iqNew" method="post" action="/inquiries/new" hidden>
+  <div class="row">
+    <div><label>Name *</label><input name="name" required maxlength="200"></div>
+    <div><label>Company</label><input name="company" maxlength="200"></div>
+    <div><label>Source</label><input name="source" value="manual" maxlength="60"></div>
+  </div>
+  <div class="row" style="margin-top:12px">
+    <div><label>Email</label><input name="email" type="email" maxlength="200"></div>
+    <div><label>Phone</label><input name="phone" maxlength="60"></div>
+    <div></div>
+  </div>
+  <textarea name="message" placeholder="What are they asking for?"></textarea>
+  <div style="margin-top:12px"><button class="iq-btn" style="margin:0" type="submit">Add lead</button></div>
+</form>
+
+<div style="border:1px solid var(--border);border-radius:14px;overflow:hidden;background:var(--surface-2,rgba(255,255,255,.02))">
+  <table class="iq-table">
+    <thead><tr><th>Lead</th><th>Company</th><th>Source</th><th>Stage</th><th>Assignee</th><th>Received</th><th></th></tr></thead>
+    <tbody>
+      {% for l in rows %}
+      <tr>
+        <td><a class="iq-view" href="/inquiries/{{ l.id }}">{{ l.name or '—' }}</a><br><small style="color:var(--text-muted)">{{ l.phone or l.email }}</small></td>
+        <td>{{ l.company or '—' }}</td>
+        <td style="color:var(--text-muted)">{{ l.source }}</td>
+        <td><span class="stg {{ l.stage }}">{{ stage_label.get(l.stage, l.stage) }}</span></td>
+        <td style="color:var(--text-muted)">{{ l.assignee or '—' }}</td>
+        <td style="color:var(--text-muted)">{{ l.created_at.strftime('%d %b %Y') if l.created_at else '—' }}</td>
+        <td><a class="iq-view" href="/inquiries/{{ l.id }}">View →</a></td>
+      </tr>
+      {% endfor %}
+      {% if not rows %}<tr><td colspan="7" style="color:var(--text-muted);text-align:center;padding:40px">No leads {% if stage!='all' %}in this stage{% endif %}. Click “+ New lead”.</td></tr>{% endif %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

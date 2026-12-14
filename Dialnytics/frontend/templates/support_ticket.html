@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}Ticket — Dialnytics{% endblock %}
+{% block page_title %}Support ticket{% endblock %}
+{% block content %}
+<style>
+.tk-top{display:flex;align-items:flex-start;gap:16px;flex-wrap:wrap;border:1px solid var(--border);border-radius:14px;padding:18px;background:var(--surface-2,rgba(255,255,255,.03));margin-bottom:18px}
+.tk-top h2{margin:0 0 4px;font-size:20px}
+.tk-meta{color:var(--text-muted);font-size:13px}
+.tk-status{margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.tk-status select{padding:9px 11px;border:1px solid var(--border);border-radius:9px;background:var(--surface,rgba(255,255,255,.02));color:var(--text);font:inherit}
+.tk-status button,.tk-reply button{border:0;background:var(--t1,#2f74ff);color:#fff;border-radius:9px;padding:9px 16px;font:inherit;font-weight:700;cursor:pointer}
+.pill{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600}
+.pill.open{background:rgba(245,158,11,.15);color:#f59e0b}.pill.pending{background:rgba(56,189,248,.15);color:#38bdf8}
+.pill.resolved{background:rgba(34,197,94,.15);color:#22c55e}.pill.closed{background:rgba(130,160,200,.15);color:var(--text-muted)}
+.tk-thread{display:flex;flex-direction:column;gap:12px;margin-bottom:18px}
+.tk-msg{border:1px solid var(--border);border-radius:12px;padding:14px 16px;background:var(--surface-2,rgba(255,255,255,.02))}
+.tk-msg .who{font-weight:700;font-size:13px}
+.tk-msg .when{color:var(--text-muted);font-size:12px;margin-left:8px}
+.tk-msg .body{margin-top:8px;white-space:pre-wrap;line-height:1.6}
+.tk-reply{border:1px solid var(--border);border-radius:14px;padding:16px;background:var(--surface-2,rgba(255,255,255,.03))}
+.tk-reply textarea{width:100%;min-height:90px;padding:11px 12px;border:1px solid var(--border);border-radius:9px;background:var(--surface,rgba(255,255,255,.02));color:var(--text);font:inherit;margin-bottom:12px}
+</style>
+
+<div style="margin-bottom:12px"><a href="/support-desk" class="sd-view" style="color:var(--t1,#2f74ff);text-decoration:none">← Support Desk</a></div>
+
+<div class="tk-top">
+  <div>
+    <h2>{{ ticket.subject or '(no subject)' }}</h2>
+    <div class="tk-meta">{{ ticket.customer_name or ticket.customer_email or 'General' }}
+      {% if ticket.customer_email %}· {{ ticket.customer_email }}{% endif %}
+      · Priority: {{ ticket.priority|capitalize }}
+      · {{ ticket.created_at.strftime('%d %b %Y, %H:%M') if ticket.created_at else '' }}</div>
+  </div>
+  <form class="tk-status" method="post" action="/support-desk/{{ ticket.id }}/status">
+    <span class="pill {{ ticket.status }}">{{ ticket.status|capitalize }}</span>
+    <select name="status">
+      {% for s in statuses %}<option value="{{ s }}" {% if s==ticket.status %}selected{% endif %}>{{ s|capitalize }}</option>{% endfor %}
+    </select>
+    <button type="submit">Update</button>
+  </form>
+</div>
+
+<div class="tk-thread">
+  {% for r in replies %}
+  <div class="tk-msg">
+    <div><span class="who">{{ r.author or 'Customer' }}</span><span class="when">{{ r.created_at.strftime('%d %b %Y, %H:%M') if r.created_at else '' }}</span></div>
+    <div class="body">{{ r.body }}</div>
+  </div>
+  {% endfor %}
+  {% if not replies %}<div class="tk-msg" style="color:var(--text-muted)">No messages yet.</div>{% endif %}
+</div>
+
+<form class="tk-reply" method="post" action="/support-desk/{{ ticket.id }}/reply">
+  <textarea name="body" required placeholder="Write a reply…"></textarea>
+  <button type="submit">Send reply</button>
+</form>
+{% endblock %}

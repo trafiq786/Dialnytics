@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Team Messages — Dialnytics{% endblock %}
+{% block page_title %}Team Messages{% endblock %}
+{% block content %}
+<style>
+.tm-wrap{max-width:780px}
+.tm-feed{border:1px solid var(--border);border-radius:14px;padding:16px;background:var(--surface-2,rgba(255,255,255,.03));min-height:340px;max-height:60vh;overflow-y:auto;display:flex;flex-direction:column;gap:10px}
+.tm-msg{border:1px solid var(--border);border-radius:12px;padding:11px 14px;background:var(--surface,rgba(255,255,255,.02))}
+.tm-msg .who{font-weight:700;font-size:13px}.tm-msg .when{color:var(--text-muted);font-size:12px;margin-left:8px}
+.tm-msg .body{margin-top:5px;white-space:pre-wrap;line-height:1.5}
+.tm-send{display:flex;gap:10px;margin-top:14px}
+.tm-send input{flex:1;padding:12px 14px;border:1px solid var(--border);border-radius:10px;background:var(--surface,rgba(255,255,255,.02));color:var(--text);font:inherit}
+.tm-send button{border:0;background:var(--t1,#2f74ff);color:#fff;border-radius:10px;padding:0 20px;font:inherit;font-weight:700;cursor:pointer}
+</style>
+<div class="tm-wrap">
+  <p style="color:var(--text-muted);margin:0 0 14px">Your team, one conversation away. Share quick updates and notes with the team.</p>
+  <div class="tm-feed" id="tmFeed">
+    {% for m in msgs %}
+    <div class="tm-msg"><div><span class="who">{{ m.author_name or 'Team' }}</span><span class="when">{{ m.created_at.strftime('%d %b, %H:%M') if m.created_at else '' }}</span></div><div class="body">{{ m.body }}</div></div>
+    {% endfor %}
+    {% if not msgs %}<div style="color:var(--text-muted);margin:auto">No messages yet. Start the conversation.</div>{% endif %}
+  </div>
+  <form class="tm-send" method="post" action="/team-messages/send">
+    <input name="body" required placeholder="Write a message…" autocomplete="off">
+    <button type="submit">Send</button>
+  </form>
+</div>
+<script>var f=document.getElementById('tmFeed');if(f)f.scrollTop=f.scrollHeight;</script>
+{% endblock %}
