@@ -44,7 +44,7 @@
     <td>{% if st == 'disabled' %}<span class="ac-pill bad">Disabled</span>{% elif st == 'demo' %}<span class="ac-pill warn">Demo</span>{% elif st == 'expired' %}<span class="ac-pill bad">Expired</span>{% else %}<span class="ac-pill ok">Active</span>{% endif %}</td>
     <td>{% if paid %}<span class="ac-pill ok" style="background:rgba(34,197,94,.1)">✔ Payment recorded</span>{% else %}<span class="ac-pill mute">No payment</span>{% endif %}</td>
     <td>{% if c.plan_renewal %}<span class="ac-date {{ 'past' if days < 0 else ('soon' if days <= 7 else '') }}">🗓 {{ c.plan_renewal.strftime('%-d %b %Y') }}</span>{% else %}—{% endif %}</td>
-    <td style="text-align:right;white-space:nowrap"><a class="ac-btn sm" href="/customers/{{ c.email|urlencode }}" data-stop>View</a>
+    <td style="text-align:right;white-space:nowrap"><button type="button" class="ac-btn sm" data-view>View</button>
      <span class="ac-menu"><button type="button" class="ac-dots" data-menu aria-label="More actions">⋮</button><div class="ac-pop">
       <a href="/customers/{{ c.email|urlencode }}">Open full profile</a>
       <a href="/customers/{{ c.email|urlencode }}#payments">Record payment</a>
@@ -96,7 +96,7 @@
   const dots=e.target.closest('[data-menu]');
   document.querySelectorAll('.ac-pop.open').forEach(p=>{if(!dots||p!==dots.nextElementSibling)p.classList.remove('open')});
   if(dots){e.stopPropagation();dots.nextElementSibling.classList.toggle('open');return}
-  if(e.target.closest('[data-stop]')||e.target.closest('.ac-pop'))return;
+  if(e.target.closest('.ac-pop'))return;
   const row=e.target.closest('#acTable .ac-row');if(row)openSum(row);
  });
  // summary popup
